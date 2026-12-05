@@ -1,0 +1,10 @@
+{
+  "name": "codepilot-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright runtime verifier for CodePilot",
+  "dependencies": {
+    "playwright": "^1.65.2"
+  }
+}

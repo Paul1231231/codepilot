@@ -1,0 +1,82 @@
+# CodePilot
+
+CLI-first orchestration for autonomous engineering runs on **Claude Code + DeepSeek + PStack**.
+
+The goal is not more generated code. It is verified work: every run gets an isolated
+git worktree, a PStack playbook, deterministic acceptance checks, and an evidence report
+that separates what the agent claims from what the orchestrator observed.
+
+## Status
+
+| Milestone | State |
+|---|---|
+| 0. Validate Claude Code, DeepSeek, PStack | done; findings in `docs/milestone-0-validation.md` |
+| 1. Engineering environment | done: worktrees, guarded runs, checks, evidence, re-verification |
+| 2. Runtime verification | done: Docker isolation, container checks, Playwright flows, screenshots, feature maps |
+| 3. Single-agent optimization | not started |
+| 4. Parallel execution | not started |
+| 5. Self-improvement loop | not started |
+| 6. Autonomous PR workflows | not started |
+
+## Requirements
+
+- Claude Code 2.1.x with a model gateway configured (`ANTHROPIC_BASE_URL`, token, model)
+- PStack plugin: `claude plugin marketplace add cursor/plugins` then
+  `claude plugin install pstack@cursor-plugins`
+- Python 3.12+, `uv`, `git`
+- Docker and Playwright are checked by `doctor` but not required for milestone 1
+
+## Commands
+
+```bash
+uv sync
+uv run codepilot doctor --live
+uv run codepilot docker build
+uv run codepilot run --repo /path/to/repo \
+  --task "fix the off-by-one in add()" \
+  --check "unit=uv run pytest tests/test_add.py -q"
+uv run codepilot run --repo /path/to/repo --docker \
+  --task "fix the off-by-one in add()" \
+  --check "unit=uv run pytest tests/test_add.py -q"
+uv run codepilot runs
+uv run codepilot show <run-id>
+uv run codepilot verify <run-id>
+uv run codepilot browser verify --spec spec.json --cwd app \
+  --start "python3 -m http.server 8777 --bind 127.0.0.1"
+uv run codepilot browser verify --feature-map codepilot.features.json \
+  --feature counter-increments-by-two --cwd app --start "..."
+uv run codepilot run --repo app --task "change the counter" \
+  --browser-spec spec.json --browser-start "python3 -m http.server 8777"
+```
+
+`run` exits `0` only when the agent succeeded **and** every supplied gate passed.
+No acceptance checks and no browser gate means exit `2` and status `unverified`.
+Failures keep the worktree for inspection. `--dry-run` prints the exact prompt and
+argv without side effects. `--docker` runs both the agent and the acceptance checks
+inside the container.
+
+## Design invariants
+
+- The orchestrator, not the model, decides whether a run passed. Statuses:
+  `verified`, `failed`, `unverified`, `agent_error`, `timeout`, `config_error`.
+- Every run starts from a committed base in a dedicated worktree.
+- A pre-tool-use hook runs on every Bash and file write inside the agent session.
+  It blocks the dangerous shell patterns listed in `src/codepilot/guard.py` and all
+  writes outside the worktree.
+- PStack owns engineering judgment. CodePilot adds only the missing harness:
+  worktree lifecycle, headless invocation, checks, and evidence.
+- No web dashboard, database, or cloud service. State is files under
+  `.codepilot/runs/<run-id>/`.
+
+## What this is not yet
+
+- Docker isolation is verified end to end, including acceptance checks inside the
+  container. Browser verification runs on the host, not inside the image.
+- No video capture or network trace; screenshots and console/page errors are captured.
+- Parallel workers, the evaluation suite, and self-improvement are not implemented.
+- Nothing is pushed or merged automatically.
+
+Evidence from the first runs is in `docs/milestone-1-verification.md` and
+`docs/milestone-2-verification.md`.
+
+See `docs/architecture.md` for the run lifecycle and the milestone plan.
