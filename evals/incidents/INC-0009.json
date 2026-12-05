@@ -1,0 +1,21 @@
+{
+  "id": "INC-0009",
+  "title": "PR body lost its diffstat after the orchestrator committed",
+  "discovered_at": "2026-12-05T11:10:00+00:00",
+  "category": "harness",
+  "root_cause": "prepare diffed against HEAD after creating the commit, so the worktree had no diff and the PR body showed (no diffstat).",
+  "fix_type": "check",
+  "fix": "Diff against the run's original base_head when rendering the PR body; assert the diffstat is present in the PR test.",
+  "regression_command": "uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:52+00:00",
+  "evidence": [
+    "First generated pr.md contained '(no diffstat)'",
+    "Commit ed4a262 changed calc.py, so the evidence existed but the diff base was wrong",
+    "2026-12-05T11:05:55+00:00: regression verified in 0.4s: `uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q`",
+    "2026-12-05T11:07:52+00:00: regression verified in 0.4s: `uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q`"
+  ],
+  "source_run": "20261205T081345Z-fix-add-so-the-failing-unittest--78410c",
+  "suite": null,
+  "task": "add"
+}

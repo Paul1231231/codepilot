@@ -1,0 +1,24 @@
+{
+  "id": "INC-0005",
+  "title": "Acceptance checks ran under a login shell and lost the project Python",
+  "discovered_at": "2026-12-05T10:35:00+00:00",
+  "category": "environment",
+  "root_cause": "checks used /bin/bash -lc, which sourced a login profile and reset PATH to system Python 3.9. The agent used the project Python 3.14, so valid syntax failed only in verification.",
+  "fix_type": "architecture",
+  "fix": "Run checks and app startup with /bin/bash -c so they inherit the orchestrator environment. Add a behavior test with a shim python3 on PATH.",
+  "regression_command": "uv run pytest tests/test_checks.py::test_check_inherits_path_environment -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:50+00:00",
+  "evidence": [
+    "user-rename failed with TypeError: unsupported operand type(s) for |",
+    "/bin/bash -lc -> /usr/bin/python3 3.9.6",
+    "/bin/bash -c  -> .venv/bin/python3 3.14.7",
+    "2026-12-05T10:53:35+00:00: regression verified in 0.2s: `uv run pytest tests/test_checks.py::test_check_inherits_path_environment -q`",
+    "2026-12-05T10:55:36+00:00: regression verified in 0.3s: `uv run pytest tests/test_checks.py::test_check_inherits_path_environment -q`",
+    "2026-12-05T11:05:54+00:00: regression verified in 0.6s: `uv run pytest tests/test_checks.py::test_check_inherits_path_environment -q`",
+    "2026-12-05T11:07:50+00:00: regression verified in 0.2s: `uv run pytest tests/test_checks.py::test_check_inherits_path_environment -q`"
+  ],
+  "source_run": "par-20261205T103513Z-user-rename",
+  "suite": "harder-single-agent",
+  "task": "user-rename"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "INC-0006",
+  "title": "Untracked directory collapsed ownership evidence to shop/",
+  "discovered_at": "2026-12-05T10:36:00+00:00",
+  "category": "harness",
+  "root_cause": "git status --porcelain reports an untracked directory as shop/ instead of each file, so an out-of-scope file could not be named precisely.",
+  "fix_type": "check",
+  "fix": "Use git status --porcelain -uall when collecting changed paths; assert the violating file name in the ownership test.",
+  "regression_command": "uv run pytest tests/test_runner.py::test_out_of_scope_edit_fails_the_run tests/test_parallel.py -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:51+00:00",
+  "evidence": [
+    "Ownership violation reported ['shop/'] instead of ['shop/users.py']",
+    "Test now asserts the exact out-of-scope path",
+    "2026-12-05T10:53:35+00:00: regression verified in 0.8s: `uv run pytest tests/test_runner.py::test_out_of_scope_edit_fails_the_run tests/test_parallel.py -q`",
+    "2026-12-05T10:55:36+00:00: regression verified in 0.6s: `uv run pytest tests/test_runner.py::test_out_of_scope_edit_fails_the_run tests/test_parallel.py -q`",
+    "2026-12-05T11:05:55+00:00: regression verified in 0.7s: `uv run pytest tests/test_runner.py::test_out_of_scope_edit_fails_the_run tests/test_parallel.py -q`",
+    "2026-12-05T11:07:51+00:00: regression verified in 0.9s: `uv run pytest tests/test_runner.py::test_out_of_scope_edit_fails_the_run tests/test_parallel.py -q`"
+  ],
+  "source_run": "par-20261205T103513Z-user-rename",
+  "suite": "harder-single-agent",
+  "task": "user-rename"
+}

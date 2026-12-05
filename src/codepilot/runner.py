@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import browser as browser_mod
 from . import checks as checks_mod
-from . import claude, docker, report, settings, strategy, worker, worktrees
+from . import claude, docker, incidents, report, settings, strategy, worker, worktrees
 from .config import Paths, make_run_id
 
 EXIT_OK = 0
@@ -181,6 +181,9 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "use_pstack": _use_pstack(request),
         "isolation": request.isolation,
         "checks": [check.as_dict() for check in request.checks],
+        "browser_spec": str(request.browser_spec) if request.browser_spec else None,
+        "browser_start": request.browser_start,
+        "browser_url": request.browser_url,
         "errors": [],
     }
     _update_manifest(run_dir, manifest)
@@ -422,11 +425,18 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "ownership_violations": violations,
         "checks": [result.as_dict() for result in check_results],
         "browser": browser_result,
+        "browser_spec": str(request.browser_spec) if request.browser_spec else None,
         "agent": agent_info,
         "diffstat": diffstat,
         "artifacts": artifacts,
         "errors": manifest["errors"],
     }
+    if status != "verified":
+        draft = incidents.draft_from_report(result)
+        incident_path = run_dir / "incident.json"
+        report.write_json(incident_path, draft.as_dict())
+        result["incident"] = str(incident_path)
+        artifacts.append(str(incident_path))
     report.write_json(run_dir / "report.json", result)
     (run_dir / "report.md").write_text(report.render_markdown(result))
 

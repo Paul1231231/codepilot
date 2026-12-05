@@ -1,0 +1,23 @@
+{
+  "id": "INC-0001",
+  "title": "PStack default subagent model is rejected by the gateway",
+  "discovered_at": "2026-12-05T07:18:00+00:00",
+  "category": "environment",
+  "root_cause": "pstack:poteto-agent hardcodes claude-opus-5-5-xhigh-fast, which the DeepSeek gateway rejects. The global CLAUDE_CODE_SUBAGENT_MODEL=auto is also rejected.",
+  "fix_type": "architecture",
+  "fix": "Inject codepilot-worker through --agents and pin CLAUDE_CODE_SUBAGENT_MODEL to the session model in every run's settings.",
+  "regression_command": "uv run pytest tests/test_settings.py tests/test_worker.py -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:49+00:00",
+  "evidence": [
+    "API Error 400 InvalidParameter: Model not exist; model sent: claude-opus-5-5-xhigh-fast",
+    "Targeted spawn with pinned subagent model returned WORKER_OK on deepseek-v4.1-flash-1017",
+    "2026-12-05T10:53:34+00:00: regression verified in 0.3s: `uv run pytest tests/test_settings.py tests/test_worker.py -q`",
+    "2026-12-05T10:55:35+00:00: regression verified in 0.2s: `uv run pytest tests/test_settings.py tests/test_worker.py -q`",
+    "2026-12-05T11:05:52+00:00: regression verified in 0.7s: `uv run pytest tests/test_settings.py tests/test_worker.py -q`",
+    "2026-12-05T11:07:49+00:00: regression verified in 0.4s: `uv run pytest tests/test_settings.py tests/test_worker.py -q`"
+  ],
+  "source_run": "20261205T071828Z-fix-add-so-the-failing-unittest--befbe9",
+  "suite": null,
+  "task": null
+}

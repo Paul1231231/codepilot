@@ -1,0 +1,22 @@
+{
+  "id": "INC-0008",
+  "title": "Triage classified a check-environment failure as an agent error",
+  "discovered_at": "2026-12-05T10:55:00+00:00",
+  "category": "harness",
+  "root_cause": "The incident classifier only recognized missing commands. A failed check under system Python 3.9 looked like an agent defect even though the agent used Python 3.14.",
+  "fix_type": "check",
+  "fix": "Detect the system CommandLineTools/Python 3.9 path in failed-check stderr and classify it as an environment/interpreter failure.",
+  "regression_command": "uv run pytest tests/test_incidents.py::test_classify_wrong_interpreter_as_environment -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:52+00:00",
+  "evidence": [
+    "Triage of the real M4 user-rename report produced category=agent, fix_type=test",
+    "The stderr clearly referenced CommandLineTools Python 3.9",
+    "2026-12-05T10:55:37+00:00: regression verified in 0.1s: `uv run pytest tests/test_incidents.py::test_classify_wrong_interpreter_as_environment -q`",
+    "2026-12-05T11:05:55+00:00: regression verified in 0.1s: `uv run pytest tests/test_incidents.py::test_classify_wrong_interpreter_as_environment -q`",
+    "2026-12-05T11:07:52+00:00: regression verified in 0.1s: `uv run pytest tests/test_incidents.py::test_classify_wrong_interpreter_as_environment -q`"
+  ],
+  "source_run": "par-20261205T103513Z-user-rename",
+  "suite": "harder-single-agent",
+  "task": "user-rename"
+}

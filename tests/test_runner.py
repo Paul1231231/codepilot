@@ -208,3 +208,7 @@ def test_out_of_scope_edit_fails_the_run(tmp_path, monkeypatch):
     assert code == 1
     assert result["status"] == "ownership_violation"
     assert result["ownership_violations"] == ["shop/users.py"]
+    paths = Paths.discover(repo, tmp_path / "wtroot")
+    incident = paths.run_dir("owned-1") / "incident.json"
+    assert incident.exists()
+    assert '"category": "harness"' in incident.read_text()

@@ -18,6 +18,8 @@ CLI (argparse)
   browser ──── drive Chromium from a spec or feature map
   eval ─────── run benchmark arms on a fixture
   parallel ─── run disjoint owned slices in separate worktrees
+  improve ──── triage incidents and verify regression commands
+  pr ───────── re-verify, commit, push, and preview/open a draft PR
   docker ───── build or inspect the agent image
   worktrees ── inspection and pruning
 ```
@@ -145,6 +147,28 @@ committed) and compared with the task's ownership. A path outside the set yields
 collaborative parallelism; competitive comparison stays in PStack's `arena` and
 `swarm` skills. Measured results and limits are in `docs/milestone-4-parallel.md`.
 
+## Self-improvement loop
+
+Every non-verified run writes a draft incident with its failing checks, errors,
+browser evidence, and ownership violations. `codepilot improve triage` classifies
+the draft into a category and fix type; `codepilot improve verify` runs the recorded
+regression command and marks the incident verified only on a pass.
+
+The ledger is `evals/incidents/`. The loop prefers architecture and deterministic
+checks over prompt instructions. INC-0008 is the proof that the loop can improve
+itself: triage misclassified a Python-version failure as an agent error, the
+classifier was fixed, a regression test was added, and the incident was verified by
+that test. Details are in `docs/milestone-5-self-improvement.md`.
+
+## PR gate
+
+`pr prepare` refuses any run whose status is not verified and re-runs the checks
+and browser gate in the worktree before committing. It writes a PR body from the
+observed check table and diffstat, commits only meaningful paths, and leaves push
+to a separate command. `pr open` prints the `gh pr create --draft` command by
+default and calls GitHub only with `--yes`. No merge command or function exists.
+Details and limits are in `docs/milestone-6-pr-workflow.md`.
+
 ## Why PStack stays a dependency
 
 PStack already encodes the engineering judgment: playbooks, review panels, principles,
@@ -165,10 +189,11 @@ and evidence. Any new local skill must name a demonstrated gap, as
   five-task benchmark; success saturated, so the measured win is time and cost.
 - **M4** parallel workers: one worktree per slice, explicit file ownership, no
   overlapping writes. Done; 4/4 verified at 2.02× wall-clock speedup.
-- **M5** self-improvement: turn repeated failures into checks, then measure on a
-  frozen benchmark.
+- **M5** self-improvement: incident ledger, deterministic triage, regression
+  verification. Done; 10/10 incidents verified, including a triage bug.
 - **M6** autonomous PR workflow: branch, verify, open draft PR, never merge without
-  a verified predicate.
+  a verified predicate. Implemented and locally verified; real GitHub draft creation
+  still requires an authorized target repository.
 
 ## Evaluation
 

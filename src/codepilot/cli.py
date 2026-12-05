@@ -8,7 +8,19 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import __version__, browser, docker, doctor, evaluation, parallel, report, runner, worktrees
+from . import (
+    __version__,
+    browser,
+    docker,
+    doctor,
+    evaluation,
+    incidents,
+    parallel,
+    pr,
+    report,
+    runner,
+    worktrees,
+)
 from . import checks as checks_mod
 from .config import Paths
 
@@ -132,6 +144,49 @@ def _parser() -> argparse.ArgumentParser:
     p_par.add_argument("--max-turns", type=int, default=20)
     p_par.add_argument("--timeout", type=float, default=300)
     p_par.add_argument("--json", action="store_true")
+
+    p_imp = sub.add_parser("improve", help="incident ledger and regression verification")
+    i_sub = p_imp.add_subparsers(dest="improve_command", required=True)
+    p_il = i_sub.add_parser("list")
+    p_il.add_argument("--ledger", default="evals/incidents")
+    p_il.add_argument("--json", action="store_true")
+    p_is = i_sub.add_parser("show")
+    p_is.add_argument("incident_id")
+    p_is.add_argument("--ledger", default="evals/incidents")
+    p_it = i_sub.add_parser("triage", help="draft an incident from a failed report")
+    p_it.add_argument("--report", help="path to report.json")
+    p_it.add_argument("--repo", default=".")
+    p_it.add_argument("--run", help="run id to load from the repo")
+    p_it.add_argument("--title")
+    p_it.add_argument("--ledger", default="evals/incidents")
+    p_iv = i_sub.add_parser("verify", help="run regression commands")
+    p_iv.add_argument("incident_id", nargs="?")
+    p_iv.add_argument("--all", action="store_true")
+    p_iv.add_argument("--ledger", default="evals/incidents")
+    p_iv.add_argument("--timeout", type=float, default=900)
+
+    p_pr = sub.add_parser("pr", help="prepare, push, or open a verified draft PR")
+    pr_sub = p_pr.add_subparsers(dest="pr_command", required=True)
+    for name in ("prepare", "push", "open"):
+        sub = pr_sub.add_parser(name)
+        sub.add_argument("run_id")
+        sub.add_argument("--repo", default=".")
+        sub.add_argument("--worktrees-root")
+        sub.add_argument("--json", action="store_true")
+        if name == "prepare":
+            sub.add_argument("--base")
+        if name in {"push", "open"}:
+            sub.add_argument("--remote", default="origin")
+        if name == "push":
+            sub.add_argument("--dry-run", action="store_true")
+        if name == "open":
+            sub.add_argument("--base")
+            sub.add_argument("--push", action="store_true")
+            sub.add_argument(
+                "--yes",
+                action="store_true",
+                help="actually call gh; without it the command is only printed",
+            )
     return parser
 
 
@@ -413,6 +468,112 @@ def _cmd_parallel(args: argparse.Namespace) -> int:
     return 0 if summary["all_verified"] else 1
 
 
+def _cmd_improve(args: argparse.Namespace) -> int:
+    ledger = Path(args.ledger)
+    if args.improve_command == "list":
+        items = incidents.load_all(ledger)
+        if args.json:
+            print(json.dumps([item.as_dict() for item in items], indent=2))
+        else:
+            print(incidents.render_table(items) if items else "No incidents recorded.")
+        return 0
+    if args.improve_command == "show":
+        path = ledger / f"{args.incident_id}.json"
+        if not path.exists():
+            print(f"incident not found: {args.incident_id}", file=sys.stderr)
+            return 1
+        item = incidents.load(path)
+        print(incidents.render_detail(item))
+        return 0
+    if args.improve_command == "triage":
+        try:
+            if args.report:
+                data = json.loads(Path(args.report).read_text())
+            elif args.run:
+                data = runner.show_run(Path(args.repo), args.run)
+            else:
+                print("triage needs --report PATH or --run RUN_ID", file=sys.stderr)
+                return 3
+        except (OSError, json.JSONDecodeError, KeyError) as exc:
+            print(f"cannot read report: {exc}", file=sys.stderr)
+            return 3
+        item = incidents.draft_from_report(data, title=args.title)
+        item.id = incidents.next_id(ledger)
+        path = incidents.save(item, ledger)
+        print(f"Drafted {item.id} -> {path}")
+        print(incidents.render_detail(item))
+        return 0
+    if args.improve_command == "verify":
+        if args.all:
+            items = incidents.load_all(ledger)
+            if not items:
+                print("No incidents recorded.", file=sys.stderr)
+                return 1
+        elif args.incident_id:
+            path = ledger / f"{args.incident_id}.json"
+            if not path.exists():
+                print(f"incident not found: {args.incident_id}", file=sys.stderr)
+                return 1
+            items = [incidents.load(path)]
+        else:
+            print("verify needs an incident id or --all", file=sys.stderr)
+            return 3
+        failed = 0
+        for item in items:
+            incidents.verify(item, cwd=Path.cwd(), timeout=args.timeout)
+            incidents.save(item, ledger)
+            print(f"{item.id}  {item.status:<9} {item.title[:70]}")
+            if item.status != "verified":
+                failed += 1
+        return 0 if failed == 0 else 1
+    print(f"unknown improve command: {args.improve_command}", file=sys.stderr)
+    return 3
+
+
+def _cmd_pr(args: argparse.Namespace) -> int:
+    worktrees_root = Path(args.worktrees_root) if args.worktrees_root else None
+    try:
+        if args.pr_command == "prepare":
+            plan = pr.prepare(
+                Path(args.repo),
+                args.run_id,
+                worktrees_root=worktrees_root,
+                base=args.base,
+            )
+            if args.json:
+                print(json.dumps(plan.as_dict(), indent=2))
+            else:
+                print(f"Prepared {plan.run_id} on {plan.branch}")
+                print(f"Commit:  {plan.commit_sha}")
+                print(f"Body:    {plan.body_path}")
+            return 0
+        plan = pr.load_plan(Path(args.repo), args.run_id, worktrees_root)
+        if args.pr_command == "push":
+            result = pr.push(plan, remote=args.remote, dry_run=args.dry_run)
+        else:
+            if args.push:
+                pr.push(plan, remote=args.remote)
+            result = pr.open_draft(
+                plan,
+                remote=args.remote,
+                base=args.base,
+                yes=args.yes,
+            )
+    except pr.PrError as exc:
+        print(f"pr error: {exc}", file=sys.stderr)
+        return 3
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif result.get("dry_run"):
+        print("DRY RUN: " + result["command"])
+    elif result.get("url"):
+        print(f"Draft PR: {result['url']}")
+    else:
+        print(json.dumps(result, indent=2))
+    return 0 if result.get("ok") else 1
+
+
 def _cmd_worktrees(args: argparse.Namespace) -> int:
     repo = worktrees.toplevel(Path(args.repo))
     if args.action == "prune":
@@ -466,6 +627,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_eval(args)
     if args.command == "parallel":
         return _cmd_parallel(args)
+    if args.command == "improve":
+        return _cmd_improve(args)
+    if args.command == "pr":
+        return _cmd_pr(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

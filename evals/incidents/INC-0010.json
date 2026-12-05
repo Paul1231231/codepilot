@@ -1,0 +1,21 @@
+{
+  "id": "INC-0010",
+  "title": "Re-preparing an already committed run tried to commit again",
+  "discovered_at": "2026-12-05T11:12:00+00:00",
+  "category": "harness",
+  "root_cause": "Pending changes were computed against base_head, so a commit that already contained the run's changes looked pending and git commit failed with nothing staged.",
+  "fix_type": "check",
+  "fix": "Compute pending changes against HEAD and the PR diff against base_head; assert a second prepare returns the same commit.",
+  "regression_command": "uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q",
+  "status": "verified",
+  "verified_at": "2026-12-05T11:07:53+00:00",
+  "evidence": [
+    "Second prepare failed with: git commit failed",
+    "The commit already contained calc.py; only the diff base was wrong",
+    "2026-12-05T11:05:56+00:00: regression verified in 0.5s: `uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q`",
+    "2026-12-05T11:07:53+00:00: regression verified in 0.7s: `uv run pytest tests/test_pr.py::test_prepare_reverifies_commits_and_renders_body -q`"
+  ],
+  "source_run": "20261205T081345Z-fix-add-so-the-failing-unittest--78410c",
+  "suite": null,
+  "task": "add"
+}

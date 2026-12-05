@@ -13,6 +13,7 @@ evals/
   suites/core.json       visible tests only
   suites/hard.json       visible tests plus hidden concurrency/validation oracles
   suites/harder.json     four independent owned slices for parallel runs
+  incidents/             verified failure ledger with regression commands
   results/               generated; ignored by git
 ```
 
@@ -46,6 +47,16 @@ contain `parallel.json`. Worktrees are kept for audit.
 Every task in a parallel suite must declare disjoint `owns` paths. The planner
 rejects missing or overlapping ownership, and the runner fails any task that edits
 outside its owned paths.
+
+The incident ledger is separate from the suites:
+
+```bash
+uv run codepilot improve list
+uv run codepilot improve verify --all
+```
+
+A failed run writes a draft incident next to its evidence. Triage classifies it;
+verification runs the recorded regression command.
 
 ## Fixture tasks
 

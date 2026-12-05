@@ -15,8 +15,8 @@ that separates what the agent claims from what the orchestrator observed.
 | 2. Runtime verification | done: Docker isolation, container checks, Playwright flows, screenshots, feature maps |
 | 3. Single-agent optimization | done: A/B/C/A2/AUTO benchmarked; adaptive router; success saturated |
 | 4. Parallel execution | done: four disjoint worktrees, ownership enforcement, 2.02x wall-clock speedup |
-| 5. Self-improvement loop | not started |
-| 6. Autonomous PR workflows | not started |
+| 5. Self-improvement loop | done: incident ledger, deterministic triage, 10/10 regressions verified |
+| 6. Autonomous PR workflows | implemented and locally verified: gated prepare/push/open, no merge path |
 
 ## Requirements
 
@@ -51,15 +51,26 @@ uv run codepilot run --repo app --task "fix add" --check "unit=pytest -q" \
   --strategy auto
 uv run codepilot eval run --suite evals/suites/core.json --arms A,A2,B,C,AUTO
 uv run codepilot parallel --suite evals/suites/harder.json --workers 4
+uv run codepilot improve list
+uv run codepilot improve verify --all
+uv run codepilot pr prepare <run-id> --repo <target>
+uv run codepilot pr push <run-id> --repo <target> --remote origin
+uv run codepilot pr open <run-id> --repo <target> --base main
 ```
 
 `run` exits `0` only when the agent succeeded **and** every supplied gate passed.
 No acceptance checks and no browser gate means exit `2` and status `unverified`.
-Failures keep the worktree for inspection. `--dry-run` prints the exact prompt and
-argv without side effects. `--docker` runs both the agent and the acceptance checks
-inside the container. `--strategy auto` uses lean execution for small, explicitly
-checkable tasks and full PStack for judgment-heavy or unchecked work; verification
-always runs. `parallel` requires every task to declare disjoint `owns` paths.
+Failures keep the worktree for inspection and write a draft incident next to the
+evidence. `--dry-run` prints the exact prompt and argv without side effects.
+`--docker` runs both the agent and the acceptance checks inside the container.
+`--strategy auto` uses lean execution for small, explicitly checkable tasks and full
+PStack for judgment-heavy or unchecked work; verification always runs. `parallel`
+requires every task to declare disjoint `owns` paths. `improve verify` marks an
+incident verified only when its regression command passes.
+
+`pr prepare` refuses non-verified runs and re-runs verification before committing.
+`pr push` is explicit; `pr open` prints the draft-PR command unless `--yes` is
+passed. There is no merge command.
 
 ## Design invariants
 
@@ -83,10 +94,15 @@ always runs. `parallel` requires every task to declare disjoint `owns` paths.
   parallelized, and nothing is merged automatically.
 - The benchmark still saturates; see `docs/milestone-3-optimization.md` and
   `docs/milestone-4-parallel.md`.
+- Incident triage suggests a direction but does not invent a root cause or apply a
+  fix. See `docs/milestone-5-self-improvement.md`.
+- Real GitHub draft-PR creation is untested; local bare-remote push is verified.
+  There is no merge path. See `docs/milestone-6-pr-workflow.md`.
 - Nothing is pushed or merged automatically.
 
 Evidence from the first runs is in `docs/milestone-1-verification.md`,
-`docs/milestone-2-verification.md`, `docs/milestone-3-optimization.md`, and
-`docs/milestone-4-parallel.md`.
+`docs/milestone-2-verification.md`, `docs/milestone-3-optimization.md`,
+`docs/milestone-4-parallel.md`, `docs/milestone-5-self-improvement.md`, and
+`docs/milestone-6-pr-workflow.md`.
 
 See `docs/architecture.md` for the run lifecycle and the milestone plan.

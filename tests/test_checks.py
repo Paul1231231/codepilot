@@ -33,3 +33,16 @@ def test_run_checks_continues_after_failure(tmp_path):
         str(tmp_path),
     )
     assert [value.passed for value in values] == [False, True]
+
+
+def test_check_inherits_path_environment(tmp_path, monkeypatch):
+    """Regression for checks running under a login shell and losing PATH."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_python = fake_bin / "python3"
+    fake_python.write_text("#!/bin/sh\necho FAKE_PYTHON\n")
+    fake_python.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    result = checks.run_check(checks.Check(name="path", command="python3"), str(tmp_path))
+    assert result.passed
+    assert result.stdout.strip() == "FAKE_PYTHON"
