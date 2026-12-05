@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from codepilot import checks, claude, report, runner, worktrees
+from codepilot import checks, claude, proc, report, runner, worktrees
 from codepilot.config import Paths, make_run_id
 
 
@@ -85,6 +85,42 @@ def test_no_pstack_arm_is_supported(tmp_path, monkeypatch):
     assert result["pstack"] is None
 
 
+def test_auto_strategy_uses_lean_for_explicit_small_task(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    install = fake_pstack(tmp_path)
+    monkeypatch.setattr(claude, "find_pstack", lambda: install)
+    request = runner.RunRequest(
+        repo=repo,
+        task="fix add",
+        checks=[checks.Check(name="unit", command="true")],
+        strategy="auto",
+        dry_run=True,
+        worktrees_root=tmp_path / "wt",
+    )
+    code, result = runner.execute(request)
+    assert code == 0
+    assert result["use_pstack"] is False
+    assert not result["prompt"].startswith("/pstack:")
+
+
+def test_auto_strategy_keeps_pstack_for_judgment_task(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    install = fake_pstack(tmp_path)
+    monkeypatch.setattr(claude, "find_pstack", lambda: install)
+    request = runner.RunRequest(
+        repo=repo,
+        task="Investigate why the race happens",
+        checks=[checks.Check(name="unit", command="true")],
+        strategy="auto",
+        dry_run=True,
+        worktrees_root=tmp_path / "wt",
+    )
+    code, result = runner.execute(request)
+    assert code == 0
+    assert result["use_pstack"] is True
+    assert result["prompt"].startswith("/pstack:poteto-mode")
+
+
 def test_reverify_runs_checks_in_recorded_worktree(tmp_path):
     repo = make_repo(tmp_path)
     root = tmp_path / "wtroot"
@@ -124,3 +160,51 @@ def test_reverify_override_failure(tmp_path):
     )
     assert code == 1
     assert result["passed"] is False
+
+
+def test_out_of_scope_edit_fails_the_run(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+
+    def fake_run(prompt, *, cwd, **kwargs):
+        target = Path(cwd) / "shop" / "users.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("changed\n")
+        result = {
+            "type": "result",
+            "result": "done",
+            "is_error": False,
+            "session_id": "s1",
+            "num_turns": 1,
+            "modelUsage": {},
+            "permission_denials": [],
+        }
+        return claude.ClaudeRun(
+            argv=["claude"],
+            cwd=str(cwd),
+            proc=proc.ProcResult(
+                argv=["claude"],
+                cwd=str(cwd),
+                returncode=0,
+                stdout="",
+                stderr="",
+                duration_s=0.1,
+            ),
+            events=[],
+            result=result,
+        )
+
+    monkeypatch.setattr(claude, "run_headless", fake_run)
+    request = runner.RunRequest(
+        repo=repo,
+        task="change users",
+        checks=[],
+        use_pstack=False,
+        strategy="lean",
+        owned_paths=("shop/api.py",),
+        worktrees_root=tmp_path / "wtroot",
+        run_id="owned-1",
+    )
+    code, result = runner.execute(request)
+    assert code == 1
+    assert result["status"] == "ownership_violation"
+    assert result["ownership_violations"] == ["shop/users.py"]

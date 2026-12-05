@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import proc
+
+_CREATE_LOCK = threading.Lock()
 
 
 def git(repo: str | Path, *args: str, timeout: float = 60) -> proc.ProcResult:
@@ -59,7 +62,8 @@ def create(
     if target.exists():
         raise FileExistsError(f"worktree path already exists: {target}")
     branch = branch or f"codepilot/{run_id}"
-    result = git(repo_path, "worktree", "add", "-b", branch, str(target), base, timeout=120)
+    with _CREATE_LOCK:
+        result = git(repo_path, "worktree", "add", "-b", branch, str(target), base, timeout=120)
     if not result.ok:
         raise RuntimeError(f"git worktree add failed: {result.stderr.strip()}")
     return Worktree(path=target, branch=branch, head=head(target), base=base)
@@ -97,14 +101,47 @@ def list_worktrees(repo: str | Path) -> list[dict[str, str]]:
 
 
 def changed_files(worktree: str | Path, base: str = "HEAD") -> list[str]:
-    result = git(worktree, "status", "--porcelain")
+    result = git(worktree, "status", "--porcelain", "-uall")
     if not result.ok:
         return []
     files = []
     for line in result.stdout.splitlines():
         if len(line) > 3:
-            files.append(line[3:])
+            path = line[3:]
+            if " -> " in path:
+                path = path.split(" -> ", 1)[1]
+            files.append(path.strip().strip('"'))
     return files
+
+
+CHANGE_IGNORES = (
+    ".codepilot/",
+    ".venv/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "node_modules/",
+    "dist/",
+    "build/",
+)
+
+
+def _ignored_change(path: str) -> bool:
+    return any(path.startswith(prefix) or f"/{prefix}" in path for prefix in CHANGE_IGNORES)
+
+
+def changed_paths(worktree: str | Path, base: str = "HEAD") -> list[str]:
+    """Working-tree and committed paths since ``base``, relative to the worktree."""
+    paths = {path for path in changed_files(worktree, base) if not _ignored_change(path)}
+    result = git(worktree, "diff", "--name-only", base, timeout=60)
+    if result.ok:
+        paths.update(
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.strip() and not _ignored_change(line.strip())
+        )
+    return sorted(paths)
 
 
 def diff_stat(worktree: str | Path, base: str = "HEAD") -> str:
@@ -115,3 +152,18 @@ def diff_stat(worktree: str | Path, base: str = "HEAD") -> str:
 def diff(worktree: str | Path, base: str = "HEAD") -> str:
     result = git(worktree, "diff", base, timeout=60)
     return result.stdout
+
+
+def within_owned(path: str, owned: tuple[str, ...]) -> bool:
+    candidate = PurePosixPath(path)
+    for raw in owned:
+        root = PurePosixPath(raw)
+        if candidate == root or root in candidate.parents:
+            return True
+    return False
+
+
+def ownership_violations(changed: list[str], owned: tuple[str, ...]) -> list[str]:
+    if not owned:
+        return []
+    return [path for path in changed if not within_owned(path, owned)]

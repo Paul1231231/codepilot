@@ -16,6 +16,8 @@ CLI (argparse)
   runs/show ── recorded evidence
   verify ───── re-run checks in the recorded worktree
   browser ──── drive Chromium from a spec or feature map
+  eval ─────── run benchmark arms on a fixture
+  parallel ─── run disjoint owned slices in separate worktrees
   docker ───── build or inspect the agent image
   worktrees ── inspection and pruning
 ```
@@ -117,6 +119,32 @@ Feature maps merge `defaults.steps` with the selected feature's steps, so common
 navigation lives in one place. Browser verification currently runs on the host; it is
 not yet executed inside the Docker image.
 
+## Strategy router
+
+`--strategy auto` (the default) chooses the execution path deterministically:
+
+- **lean** when an acceptance check exists, the task is short, the check count is at
+  most two, and no judgment-heavy term is present.
+- **pstack** otherwise, including every unchecked task.
+
+The router only decides whether PStack's playbooks are invoked. Verification is
+never optional: the orchestrator runs the checks and browser gate after every arm.
+The measured basis is in `docs/milestone-3-optimization.md`. `--strategy lean` and
+`--strategy pstack` override the choice for a single run; eval arms pin their own.
+
+## Parallel slices
+
+`codepilot parallel` requires every suite task to declare `owns`, a list of
+repository-relative files or directories. The planner rejects missing or overlapping
+ownership before launching anything. Worktree creation is serialized; the agents run
+concurrently, one per worktree.
+
+After each agent stops, changed paths are collected (tracked, untracked, and
+committed) and compared with the task's ownership. A path outside the set yields
+`ownership_violation` and a failed run. Build artifacts are ignored. This is
+collaborative parallelism; competitive comparison stays in PStack's `arena` and
+`swarm` skills. Measured results and limits are in `docs/milestone-4-parallel.md`.
+
 ## Why PStack stays a dependency
 
 PStack already encodes the engineering judgment: playbooks, review panels, principles,
@@ -132,10 +160,11 @@ and evidence. Any new local skill must name a demonstrated gap, as
 - **M2** Docker-isolated execution (verified end to end, including checks) and
   Playwright feature verification with screenshots and console/page-error capture
   (verified end to end). Done; video capture is not implemented.
-- **M3** single-agent optimization: playbook selection, context routing, acceptance
-  check synthesis.
+- **M3** single-agent optimization: core/hard benchmark, arms A/A2/B/C/AUTO,
+  adaptive lean-vs-PStack strategy with verification always on. Done on the current
+  five-task benchmark; success saturated, so the measured win is time and cost.
 - **M4** parallel workers: one worktree per slice, explicit file ownership, no
-  overlapping writes.
+  overlapping writes. Done; 4/4 verified at 2.02× wall-clock speedup.
 - **M5** self-improvement: turn repeated failures into checks, then measure on a
   frozen benchmark.
 - **M6** autonomous PR workflow: branch, verify, open draft PR, never merge without

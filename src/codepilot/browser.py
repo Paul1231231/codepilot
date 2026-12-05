@@ -92,7 +92,7 @@ def start_server(
     target.parent.mkdir(parents=True, exist_ok=True)
     log = target.open("w")
     process = subprocess.Popen(
-        ["/bin/bash", "-lc", command],
+        ["/bin/bash", "-c", command],
         cwd=str(cwd),
         stdout=log,
         stderr=subprocess.STDOUT,

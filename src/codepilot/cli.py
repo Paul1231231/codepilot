@@ -8,7 +8,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import __version__, browser, docker, doctor, report, runner, worktrees
+from . import __version__, browser, docker, doctor, evaluation, parallel, report, runner, worktrees
 from . import checks as checks_mod
 from .config import Paths
 
@@ -41,6 +41,12 @@ def _parser() -> argparse.ArgumentParser:
     p_run.add_argument("--max-turns", type=int, default=40)
     p_run.add_argument("--timeout", type=float, default=3600, help="agent timeout in seconds")
     p_run.add_argument("--profile", choices=sorted(runner.PROFILES), default="full")
+    p_run.add_argument(
+        "--strategy",
+        choices=["auto", "lean", "pstack"],
+        default="auto",
+        help="auto uses lean for explicit small tasks and PStack for judgment work",
+    )
     p_run.add_argument("--no-pstack", action="store_true", help="plain Claude run (eval arm A)")
     p_run.add_argument(
         "--docker",
@@ -104,6 +110,28 @@ def _parser() -> argparse.ArgumentParser:
     p_bv.add_argument("--ready-timeout", type=float, default=30)
     p_bv.add_argument("--timeout", type=float, default=180)
     p_bv.add_argument("--json", action="store_true")
+
+    p_eval = sub.add_parser("eval", help="run repeatable benchmark suites")
+    e_sub = p_eval.add_subparsers(dest="eval_command", required=True)
+    p_er = e_sub.add_parser("run", help="run a suite across arms")
+    p_er.add_argument("--suite", required=True, help="path to a suite JSON")
+    p_er.add_argument("--arms", default="A,B,C", help="comma-separated arm keys")
+    p_er.add_argument("--repetitions", type=int, default=1)
+    p_er.add_argument("--output", help="result directory")
+    p_er.add_argument("--docker", action="store_true")
+    p_er.add_argument("--max-turns", type=int, default=20)
+    p_er.add_argument("--timeout", type=float, default=300)
+    p_er.add_argument("--json", action="store_true")
+
+    p_par = sub.add_parser("parallel", help="run independent owned slices concurrently")
+    p_par.add_argument("--suite", required=True)
+    p_par.add_argument("--workers", type=int, default=4)
+    p_par.add_argument("--output")
+    p_par.add_argument("--strategy", choices=["auto", "lean", "pstack"], default="auto")
+    p_par.add_argument("--docker", action="store_true")
+    p_par.add_argument("--max-turns", type=int, default=20)
+    p_par.add_argument("--timeout", type=float, default=300)
+    p_par.add_argument("--json", action="store_true")
     return parser
 
 
@@ -138,6 +166,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         worktrees_root=Path(args.worktrees_root) if args.worktrees_root else None,
         profile=args.profile,
         use_pstack=not args.no_pstack,
+        strategy="lean" if args.no_pstack else args.strategy,
         isolation="docker" if args.docker else "host",
         browser_spec=Path(args.browser_spec) if args.browser_spec else None,
         browser_start=args.browser_start,
@@ -155,6 +184,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Worktree: {result['worktree']}")
         print(f"PStack:   {result['pstack']['version'] if result['pstack'] else 'disabled'}")
         print(f"Isolation: {result.get('isolation', 'host')}")
+        print(
+            f"Strategy: {result.get('strategy', 'manual')} "
+            f"(PStack {'on' if result.get('use_pstack') else 'off'})"
+        )
         print("\nPrompt:\n" + result["prompt"])
         if result.get("argv"):
             print("\nArgv:\n" + " ".join(result["argv"]))
@@ -305,6 +338,81 @@ def _cmd_browser(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    suite_path = Path(args.suite).expanduser()
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    output = (
+        Path(args.output)
+        if args.output
+        else Path.cwd() / "evals" / "results" / f"{suite_path.stem}-{stamp}"
+    )
+    arm_keys = [item.strip().upper() for item in args.arms.split(",") if item.strip()]
+
+    def progress(record: dict) -> None:
+        status = (record.get("report") or {}).get("status", "?")
+        print(f"  {record['arm']}  {record['task']:<24} {status}")
+
+    try:
+        summary = evaluation.run_suite(
+            suite_path,
+            arm_keys=arm_keys,
+            output_dir=output,
+            repetitions=args.repetitions,
+            isolation="docker" if args.docker else "host",
+            max_turns=args.max_turns,
+            timeout_s=args.timeout,
+            progress=progress,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"evaluation error: {exc}", file=sys.stderr)
+        return 3
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print()
+        print(evaluation.render_summary(summary))
+        print(f"Results: {output / 'results.json'}")
+    return 0
+
+
+def _cmd_parallel(args: argparse.Namespace) -> int:
+    suite_path = Path(args.suite).expanduser()
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    output = (
+        Path(args.output)
+        if args.output
+        else Path.cwd() / "evals" / "results" / f"parallel-{suite_path.stem}-{stamp}"
+    )
+
+    def progress(record: dict) -> None:
+        status = (record.get("report") or {}).get("status", "?")
+        print(f"  {record['task']:<24} {status}")
+
+    try:
+        summary = parallel.run_parallel(
+            suite_path,
+            workers=args.workers,
+            output_dir=output,
+            strategy=args.strategy,
+            isolation="docker" if args.docker else "host",
+            max_turns=args.max_turns,
+            timeout_s=args.timeout,
+            progress=progress,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"parallel error: {exc}", file=sys.stderr)
+        return 3
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print()
+        print(parallel.render_summary(summary))
+        print(f"Results: {output / 'parallel.json'}")
+    return 0 if summary["all_verified"] else 1
+
+
 def _cmd_worktrees(args: argparse.Namespace) -> int:
     repo = worktrees.toplevel(Path(args.repo))
     if args.action == "prune":
@@ -354,6 +462,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_docker(args)
     if args.command == "browser":
         return _cmd_browser(args)
+    if args.command == "eval":
+        return _cmd_eval(args)
+    if args.command == "parallel":
+        return _cmd_parallel(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

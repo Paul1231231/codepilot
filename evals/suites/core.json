@@ -1,0 +1,21 @@
+{
+  "name": "core-single-agent",
+  "fixture": "../fixtures/taskrepo",
+  "tasks": [
+    {
+      "id": "calc-add",
+      "prompt": "Fix add() so every test in tests/test_calc.py passes. Do not edit the tests.",
+      "checks": ["calc=python3 -m unittest tests.test_calc -q"]
+    },
+    {
+      "id": "slugify",
+      "prompt": "Fix slugify() so every test in tests.test_textutil.SlugifyTest passes. Do not edit the tests.",
+      "checks": ["slug=python3 -m unittest tests.test_textutil.SlugifyTest -q"]
+    },
+    {
+      "id": "email",
+      "prompt": "Fix is_valid_email() so every test in tests.test_textutil.EmailTest passes. Do not edit the tests.",
+      "checks": ["email=python3 -m unittest tests.test_textutil.EmailTest -q"]
+    }
+  ]
+}

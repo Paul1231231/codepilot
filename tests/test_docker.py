@@ -55,6 +55,21 @@ def test_check_argv_runs_inside_container(tmp_path):
     worktree.mkdir()
     argv = docker.check_argv(checks.Check(name="unit", command="pytest -q"), worktree)
     assert f"{worktree.resolve()}:/workspace" in argv
-    assert argv[-3:] == ["/bin/bash", "-lc", "pytest -q"]
+    assert argv[-3:] == ["/bin/bash", "-c", "pytest -q"]
     assert "--cap-drop" in argv
     assert docker.IMAGE in argv
+
+
+def test_build_argv_without_pstack_has_no_plugin_mount(tmp_path):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    argv = docker.build_argv(
+        "hello",
+        worktree=worktree,
+        run_dir=tmp_path / "run",
+        pstack_root=None,
+        run_id="lean-1",
+    )
+    assert "--plugin-dir" not in argv
+    assert not any("/pstack" in item for item in argv)
+    assert not (tmp_path / "run" / "docker" / "agents.json").exists()

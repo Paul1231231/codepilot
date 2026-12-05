@@ -54,7 +54,7 @@ def parse_check(raw: str) -> Check:
 
 def run_check(check: Check, cwd: str) -> CheckResult:
     result = proc.run(
-        ["/bin/bash", "-lc", check.command],
+        ["/bin/bash", "-c", check.command],
         cwd=cwd,
         timeout=check.timeout_s,
     )

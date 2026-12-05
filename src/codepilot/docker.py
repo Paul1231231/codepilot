@@ -46,11 +46,12 @@ def _container_settings(
     path: Path,
     *,
     subagent_model: str | None,
+    allowed_dirs: tuple[str, ...] = (),
 ) -> Path:
     env = {
         "CODEPILOT_WORKTREE": "/workspace",
         "CODEPILOT_STATE_DIR": "/codepilot-run",
-        "CODEPILOT_ALLOWED_DIRS": "/pstack",
+        "CODEPILOT_ALLOWED_DIRS": os.pathsep.join(allowed_dirs),
     }
     if subagent_model:
         env["CLAUDE_CODE_SUBAGENT_MODEL"] = subagent_model
@@ -82,7 +83,7 @@ def build_argv(
     *,
     worktree: Path,
     run_dir: Path,
-    pstack_root: Path,
+    pstack_root: Path | None,
     run_id: str,
     model: str | None = None,
     max_turns: int = 40,
@@ -102,8 +103,13 @@ def build_argv(
     docker_dir.mkdir(parents=True, exist_ok=True)
     home = docker_dir / "home"
     home.mkdir(exist_ok=True)
-    _container_settings(docker_dir / "settings.json", subagent_model=subagent_model)
-    worker.write_agents_file(docker_dir / "agents.json", Path("/pstack"))
+    _container_settings(
+        docker_dir / "settings.json",
+        subagent_model=subagent_model,
+        allowed_dirs=("/pstack",) if pstack_root else (),
+    )
+    if pstack_root:
+        worker.write_agents_file(docker_dir / "agents.json", Path("/pstack"))
 
     container_name = name or f"codepilot-{run_id}"
     argv = [
@@ -127,17 +133,21 @@ def build_argv(
         "HOME=/tmp/agent-home",
         "-v",
         f"{worktree.resolve()}:/workspace",
-        "-v",
-        f"{pstack_root.resolve()}:/pstack:ro",
-        "-v",
-        f"{docker_dir.resolve()}:/codepilot-run:ro",
-        "-v",
-        f"{settings.package_src().resolve()}:/codepilot-src:ro",
-        "-v",
-        f"{home.resolve()}:/tmp/agent-home",
-        "-w",
-        "/workspace",
     ]
+    if pstack_root:
+        argv.extend(["-v", f"{pstack_root.resolve()}:/pstack:ro"])
+    argv.extend(
+        [
+            "-v",
+            f"{docker_dir.resolve()}:/codepilot-run:ro",
+            "-v",
+            f"{settings.package_src().resolve()}:/codepilot-src:ro",
+            "-v",
+            f"{home.resolve()}:/tmp/agent-home",
+            "-w",
+            "/workspace",
+        ]
+    )
     for name_to_pass in (
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_API_KEY",
@@ -165,16 +175,21 @@ def build_argv(
             "acceptEdits",
             "--allowedTools",
             ",".join(allowed_tools),
-            "--add-dir",
-            "/pstack",
-            "--plugin-dir",
-            "/pstack",
             "--settings",
             "/codepilot-run/settings.json",
-            "--agents",
-            "/codepilot-run/agents.json",
         ]
     )
+    if pstack_root:
+        argv.extend(
+            [
+                "--add-dir",
+                "/pstack",
+                "--plugin-dir",
+                "/pstack",
+                "--agents",
+                "/codepilot-run/agents.json",
+            ]
+        )
     if model:
         argv.extend(["--model", model])
     return argv
@@ -185,7 +200,7 @@ def run_claude(
     *,
     worktree: Path,
     run_dir: Path,
-    pstack_root: Path,
+    pstack_root: Path | None,
     run_id: str,
     timeout: float,
     model: str | None = None,
@@ -276,7 +291,7 @@ def check_argv(check: checks.Check, worktree: Path, *, name: str | None = None) 
             "/workspace",
             IMAGE,
             "/bin/bash",
-            "-lc",
+            "-c",
             check.command,
         ]
     )

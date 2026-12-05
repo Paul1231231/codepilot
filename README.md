@@ -13,8 +13,8 @@ that separates what the agent claims from what the orchestrator observed.
 | 0. Validate Claude Code, DeepSeek, PStack | done; findings in `docs/milestone-0-validation.md` |
 | 1. Engineering environment | done: worktrees, guarded runs, checks, evidence, re-verification |
 | 2. Runtime verification | done: Docker isolation, container checks, Playwright flows, screenshots, feature maps |
-| 3. Single-agent optimization | not started |
-| 4. Parallel execution | not started |
+| 3. Single-agent optimization | done: A/B/C/A2/AUTO benchmarked; adaptive router; success saturated |
+| 4. Parallel execution | done: four disjoint worktrees, ownership enforcement, 2.02x wall-clock speedup |
 | 5. Self-improvement loop | not started |
 | 6. Autonomous PR workflows | not started |
 
@@ -47,13 +47,19 @@ uv run codepilot browser verify --feature-map codepilot.features.json \
   --feature counter-increments-by-two --cwd app --start "..."
 uv run codepilot run --repo app --task "change the counter" \
   --browser-spec spec.json --browser-start "python3 -m http.server 8777"
+uv run codepilot run --repo app --task "fix add" --check "unit=pytest -q" \
+  --strategy auto
+uv run codepilot eval run --suite evals/suites/core.json --arms A,A2,B,C,AUTO
+uv run codepilot parallel --suite evals/suites/harder.json --workers 4
 ```
 
 `run` exits `0` only when the agent succeeded **and** every supplied gate passed.
 No acceptance checks and no browser gate means exit `2` and status `unverified`.
 Failures keep the worktree for inspection. `--dry-run` prints the exact prompt and
 argv without side effects. `--docker` runs both the agent and the acceptance checks
-inside the container.
+inside the container. `--strategy auto` uses lean execution for small, explicitly
+checkable tasks and full PStack for judgment-heavy or unchecked work; verification
+always runs. `parallel` requires every task to declare disjoint `owns` paths.
 
 ## Design invariants
 
@@ -73,10 +79,14 @@ inside the container.
 - Docker isolation is verified end to end, including acceptance checks inside the
   container. Browser verification runs on the host, not inside the image.
 - No video capture or network trace; screenshots and console/page errors are captured.
-- Parallel workers, the evaluation suite, and self-improvement are not implemented.
+- Parallel workers require explicit disjoint ownership; browser gates are not yet
+  parallelized, and nothing is merged automatically.
+- The benchmark still saturates; see `docs/milestone-3-optimization.md` and
+  `docs/milestone-4-parallel.md`.
 - Nothing is pushed or merged automatically.
 
-Evidence from the first runs is in `docs/milestone-1-verification.md` and
-`docs/milestone-2-verification.md`.
+Evidence from the first runs is in `docs/milestone-1-verification.md`,
+`docs/milestone-2-verification.md`, `docs/milestone-3-optimization.md`, and
+`docs/milestone-4-parallel.md`.
 
 See `docs/architecture.md` for the run lifecycle and the milestone plan.

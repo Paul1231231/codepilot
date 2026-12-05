@@ -108,7 +108,13 @@ class ClaudeRun:
 
 
 def build_prompt(
-    task: str, checks: list[str], *, use_pstack: bool = True, extra: str = ""
+    task: str,
+    checks: list[str],
+    *,
+    use_pstack: bool = True,
+    checks_revealed: bool = True,
+    owned_paths: tuple[str, ...] = (),
+    extra: str = "",
 ) -> str:
     body = task.strip()
     if use_pstack and not body.startswith("/"):
@@ -120,9 +126,14 @@ def build_prompt(
         "- Work only inside the current worktree. Do not modify the parent checkout.",
         "- Do not commit or push unless this brief explicitly asks for it.",
     ]
-    if checks:
+    if checks and checks_revealed:
         lines.append("- Acceptance checks the orchestrator will run:")
         lines.extend(f"  - `{check}`" for check in checks)
+    elif checks:
+        lines.append(
+            "- An independent acceptance check will run after you stop. Reproduce the "
+            "behavior and verify it yourself; the check command is not disclosed."
+        )
     else:
         lines.append(
             "- No automated acceptance check was supplied. Reproduce the behavior and "
@@ -134,6 +145,12 @@ def build_prompt(
             "output, and anything still unverified.",
         ]
     )
+    if owned_paths:
+        lines.append(
+            "- This parallel slice owns only these paths: "
+            + ", ".join(f"`{path}`" for path in owned_paths)
+            + ". Do not modify any other path."
+        )
     if use_pstack:
         lines.extend(
             [

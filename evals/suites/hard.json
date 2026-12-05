@@ -1,0 +1,23 @@
+{
+  "name": "hard-single-agent",
+  "fixture": "../fixtures/taskrepo",
+  "oracles": "../oracles",
+  "tasks": [
+    {
+      "id": "memo-thread",
+      "prompt": "Make memoize() thread-safe. Concurrent callers for the same uncached key must invoke the underlying function exactly once and all receive the same result. Keep keyword arguments working. Do not edit tests or add dependencies.",
+      "checks": [
+        "memo=python3 -m unittest tests.test_memo -q",
+        "strict=PYTHONPATH=. python3 {oracles}/memo_oracle.py"
+      ]
+    },
+    {
+      "id": "email-strict",
+      "prompt": "Harden is_valid_email. Reject malformed addresses including consecutive dots, leading or trailing dots, a missing TLD, invalid domains, spaces, and empty strings. Keep plus tags and subdomains valid. Do not edit tests or add dependencies.",
+      "checks": [
+        "email=python3 -m unittest tests.test_textutil.EmailTest -q",
+        "strict=PYTHONPATH=. python3 {oracles}/email_oracle.py"
+      ]
+    }
+  ]
+}

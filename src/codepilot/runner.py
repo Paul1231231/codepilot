@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import browser as browser_mod
 from . import checks as checks_mod
-from . import claude, docker, report, settings, worker, worktrees
+from . import claude, docker, report, settings, strategy, worker, worktrees
 from .config import Paths, make_run_id
 
 EXIT_OK = 0
@@ -42,31 +42,53 @@ class RunRequest:
     worktrees_root: Path | None = None
     profile: str = "full"
     use_pstack: bool = True
+    strategy: str = "manual"
     isolation: str = "host"
     browser_spec: Path | None = None
     browser_start: str | None = None
     browser_url: str | None = None
+    owned_paths: tuple[str, ...] = ()
+    reveal_checks: bool = True
+    extra_allowed_dirs: tuple[Path, ...] = ()
     keep_worktree: bool = True
     dry_run: bool = False
     extra_prompt: str = ""
     run_id: str | None = None
 
 
-def _add_dirs(pstack: claude.PstackInstall | None) -> tuple[Path, ...]:
+def _add_dirs(
+    pstack: claude.PstackInstall | None, extra: tuple[Path, ...] = ()
+) -> tuple[Path, ...]:
     dirs: list[Path] = []
     if pstack:
         dirs.append(pstack.root)
     rules = Path.home() / ".claude" / "rules"
     if rules.exists():
         dirs.append(rules)
+    dirs.extend(path for path in extra if path.exists())
     return tuple(dirs)
+
+
+def _use_pstack(request: RunRequest) -> bool:
+    if request.strategy == "manual":
+        return request.use_pstack
+    if request.strategy == "lean":
+        return False
+    if request.strategy == "pstack":
+        return True
+    if request.strategy == "auto":
+        return strategy.choose(
+            request.task, [check.command for check in request.checks]
+        ) == "pstack"
+    raise ConfigError(f"unknown strategy: {request.strategy}")
 
 
 def plan(request: RunRequest) -> dict:
     repo = worktrees.toplevel(request.repo)
     paths = Paths.discover(repo, request.worktrees_root)
-    pstack = claude.find_pstack() if request.use_pstack else None
-    if request.use_pstack and pstack is None:
+    use_pstack = _use_pstack(request)
+    pstack = claude.find_pstack() if use_pstack else None
+    if use_pstack and pstack is None:
         raise ConfigError("PStack plugin not found; install it or pass --no-pstack")
     if request.profile not in PROFILES:
         raise ConfigError(f"unknown profile: {request.profile}")
@@ -74,15 +96,15 @@ def plan(request: RunRequest) -> dict:
         raise ConfigError(f"unknown isolation mode: {request.isolation}")
     if request.isolation == "docker" and not docker.available():
         raise ConfigError("docker isolation requested but the Docker daemon is unreachable")
-    if request.isolation == "docker" and pstack is None:
-        raise ConfigError("docker isolation currently requires PStack")
     run_id = request.run_id or make_run_id(request.task)
     worktree_path = paths.worktrees_root / run_id
     run_dir = paths.run_dir(run_id)
     prompt = claude.build_prompt(
         request.task,
         [check.command for check in request.checks],
-        use_pstack=request.use_pstack,
+        use_pstack=use_pstack,
+        checks_revealed=request.reveal_checks,
+        owned_paths=request.owned_paths,
         extra=request.extra_prompt,
     )
     agents_path = run_dir / "agents.json" if pstack else None
@@ -92,7 +114,7 @@ def plan(request: RunRequest) -> dict:
             model=request.model,
             max_turns=request.max_turns,
             allowed_tools=PROFILES[request.profile],
-            add_dirs=_add_dirs(pstack),
+            add_dirs=_add_dirs(pstack, request.extra_allowed_dirs),
             settings=run_dir / "settings.json",
             agents=agents_path,
         )
@@ -111,7 +133,10 @@ def plan(request: RunRequest) -> dict:
         "argv": argv,
         "checks": [check.as_dict() for check in request.checks],
         "profile": request.profile,
+        "strategy": request.strategy,
+        "use_pstack": use_pstack,
         "isolation": request.isolation,
+        "owned_paths": list(request.owned_paths),
         "browser_spec": str(request.browser_spec) if request.browser_spec else None,
         "model": request.model or "inherit-parent",
     }
@@ -152,6 +177,8 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "pstack": planned["pstack"],
         "model": planned["model"],
         "profile": request.profile,
+        "strategy": request.strategy,
+        "use_pstack": _use_pstack(request),
         "isolation": request.isolation,
         "checks": [check.as_dict() for check in request.checks],
         "errors": [],
@@ -180,14 +207,15 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     manifest["status"] = "running"
     _update_manifest(run_dir, manifest)
 
-    pstack = claude.find_pstack() if request.use_pstack else None
-    if request.use_pstack and pstack is None:
+    use_pstack = _use_pstack(request)
+    pstack = claude.find_pstack() if use_pstack else None
+    if use_pstack and pstack is None:
         manifest["status"] = "config_error"
         manifest["errors"].append("PStack disappeared after planning")
         _update_manifest(run_dir, manifest)
         return EXIT_CONFIG, manifest
 
-    allowed_dirs = _add_dirs(pstack)
+    allowed_dirs = _add_dirs(pstack, request.extra_allowed_dirs)
     subagent_model = request.model or os.environ.get("ANTHROPIC_MODEL")
     prompt = planned["prompt"]
     if request.isolation == "host":
@@ -222,7 +250,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
             prompt,
             worktree=worktree.path,
             run_dir=run_dir,
-            pstack_root=pstack.root,
+            pstack_root=pstack.root if pstack else None,
             run_id=run_id,
             model=request.model,
             max_turns=request.max_turns,
@@ -241,7 +269,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
                 prompt,
                 worktree=worktree.path,
                 run_dir=run_dir,
-                pstack_root=pstack.root,
+                pstack_root=pstack.root if pstack else None,
                 run_id=run_id,
                 timeout=request.timeout_s,
                 model=request.model,
@@ -312,11 +340,18 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     diffstat = worktrees.diff_stat(worktree.path, request.base)
     (run_dir / "changes.diff").write_text(worktrees.diff(worktree.path, request.base))
     final_head = worktrees.head(worktree.path)
+    changed = worktrees.changed_paths(worktree.path, request.base)
+    violations = worktrees.ownership_violations(changed, request.owned_paths)
+    if violations:
+        manifest["errors"].append(
+            "changes outside owned paths: " + ", ".join(sorted(violations))
+        )
 
     agent_info = {
         "session_id": claude_run.session_id if claude_run else None,
         "turns": claude_run.turns if claude_run else 0,
         "duration_s": claude_run.proc.duration_s if claude_run else 0.0,
+        "cost_usd": claude_run.cost_usd if claude_run else 0.0,
         "timed_out": claude_run.proc.timed_out if claude_run else False,
         "is_error": claude_run.is_error if claude_run else True,
         "models": claude_run.models if claude_run else {},
@@ -333,6 +368,8 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         status = "timeout"
     elif claude_run.is_error:
         status = "agent_error"
+    elif violations:
+        status = "ownership_violation"
     else:
         checks_ok = all(result.passed for result in check_results)
         browser_ok = browser_result is None or bool(browser_result.get("ok"))
@@ -375,9 +412,14 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "pstack": planned["pstack"],
         "model": planned["model"],
         "profile": request.profile,
+        "strategy": request.strategy,
+        "use_pstack": _use_pstack(request),
         "isolation": request.isolation,
         "docker_image": docker.IMAGE if request.isolation == "docker" else None,
         "check_environment": "docker" if request.isolation == "docker" else "host",
+        "owned_paths": list(request.owned_paths),
+        "changed_paths": changed,
+        "ownership_violations": violations,
         "checks": [result.as_dict() for result in check_results],
         "browser": browser_result,
         "agent": agent_info,
@@ -402,6 +444,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "unverified": EXIT_UNVERIFIED,
         "failed": EXIT_FAILED,
         "agent_error": EXIT_FAILED,
+        "ownership_violation": EXIT_FAILED,
         "timeout": EXIT_FAILED,
         "config_error": EXIT_CONFIG,
     }

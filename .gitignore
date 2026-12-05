@@ -9,3 +9,4 @@ build/
 .codepilot/
 node_modules/
 .codepilot-server.log
+evals/results/

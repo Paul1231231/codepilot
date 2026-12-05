@@ -56,3 +56,15 @@ def test_codepilot_state_dir_does_not_make_repo_dirty(tmp_path):
     state.mkdir(parents=True)
     (state / "run.json").write_text("{}")
     assert not worktrees.is_dirty(repo)
+
+
+def test_ownership_violations_respect_prefixes():
+    owned = ("shop/api.py", "shop/pricing.py")
+    changed = ["shop/api.py", "shop/pricing.py"]
+    assert worktrees.ownership_violations(changed, owned) == []
+    assert worktrees.ownership_violations(["shop/users.py"], owned) == ["shop/users.py"]
+
+
+def test_ownership_allows_directory_prefix():
+    owned = ("shop/",)
+    assert worktrees.ownership_violations(["shop/api.py", "shop/pricing.py"], owned) == []

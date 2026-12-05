@@ -1,0 +1,43 @@
+{
+  "name": "harder-single-agent",
+  "fixture": "../fixtures/hardrepo",
+  "oracles": "../oracles",
+  "tasks": [
+    {
+      "id": "pricing-discount",
+      "prompt": "Fix order_total so the discount is applied before tax. Tax must be computed on the discounted subtotal. Preserve the no-discount behavior. Do not edit tests.",
+      "checks": [
+        "pricing=python3 -m unittest tests.test_pricing -q",
+        "strict=PYTHONPATH=. python3 {oracles}/pricing_oracle.py"
+      ],
+      "owns": ["shop/pricing.py", "shop/tax.py"]
+    },
+    {
+      "id": "user-rename",
+      "prompt": "Rename the internal and serialized email field to email_address. serialize() must return exactly id plus email_address, with no email key. Keep create_user() and User() accepting the old keyword email, and also accept email_address. Do not edit tests.",
+      "checks": [
+        "users=python3 -m unittest tests.test_users -q",
+        "strict=PYTHONPATH=. python3 {oracles}/users_oracle.py"
+      ],
+      "owns": ["shop/users.py"]
+    },
+    {
+      "id": "pagination",
+      "prompt": "Harden list_items pagination. page below 1 clamps to 1. page_size below 1 clamps to 1. page_size above 50 clamps to 50. Pages beyond the end return an empty list. Preserve the existing default page size. Do not edit tests.",
+      "checks": [
+        "api=python3 -m unittest tests.test_api -q",
+        "strict=PYTHONPATH=. python3 {oracles}/api_oracle.py"
+      ],
+      "owns": ["shop/api.py"]
+    },
+    {
+      "id": "single-flight",
+      "prompt": "Make cache.memoize thread-safe. Concurrent callers for the same uncached key must invoke the underlying function exactly once and all receive the same result. Keep keyword arguments working. Do not edit tests or add dependencies.",
+      "checks": [
+        "cache=python3 -m unittest tests.test_cache -q",
+        "strict=PYTHONPATH=. python3 {oracles}/cache_oracle.py"
+      ],
+      "owns": ["shop/cache.py"]
+    }
+  ]
+}

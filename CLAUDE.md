@@ -11,8 +11,11 @@ make Claude Code + DeepSeek + PStack runs isolated, checkable, and auditable.
 - `uv run codepilot doctor --live`
 - `uv run codepilot docker build`
 - `uv run codepilot run --repo <repo> --task "<brief>" --check "<command>" [--docker]`
+- `uv run codepilot run ... --strategy auto|lean|pstack`
 - `uv run codepilot run ... --browser-spec <spec> --browser-start "<command>"`
 - `uv run codepilot browser verify --spec <spec> --cwd <app> --start "<command>"`
+- `uv run codepilot eval run --suite evals/suites/core.json --arms A,A2,B,C,AUTO`
+- `uv run codepilot parallel --suite evals/suites/harder.json --workers 4`
 - `uv run codepilot verify <run-id> --repo <repo>`
 
 ## Invariants
