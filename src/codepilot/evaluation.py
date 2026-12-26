@@ -243,6 +243,7 @@ def summarize(runs: list[dict], suite_name: str) -> dict:
                 "failed": 0,
                 "unverified": 0,
                 "agent_error": 0,
+                "ownership_violation": 0,
                 "config_error": 0,
                 "timeout": 0,
                 "duration_s": 0.0,

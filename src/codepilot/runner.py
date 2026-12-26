@@ -96,6 +96,11 @@ def plan(request: RunRequest) -> dict:
         raise ConfigError(f"unknown isolation mode: {request.isolation}")
     if request.isolation == "docker" and not docker.available():
         raise ConfigError("docker isolation requested but the Docker daemon is unreachable")
+    browser_spec_path: Path | None = None
+    if request.browser_spec is not None:
+        browser_spec_path = Path(request.browser_spec).expanduser().resolve()
+        if not browser_spec_path.is_file():
+            raise ConfigError(f"browser spec not found: {browser_spec_path}")
     run_id = request.run_id or make_run_id(request.task)
     worktree_path = paths.worktrees_root / run_id
     run_dir = paths.run_dir(run_id)
@@ -108,8 +113,9 @@ def plan(request: RunRequest) -> dict:
         extra=request.extra_prompt,
     )
     agents_path = run_dir / "agents.json" if pstack else None
-    argv = (
-        claude.build_argv(
+    subagent_model = request.model or os.environ.get("ANTHROPIC_MODEL")
+    if request.isolation == "host":
+        argv = claude.build_argv(
             prompt,
             model=request.model,
             max_turns=request.max_turns,
@@ -118,9 +124,19 @@ def plan(request: RunRequest) -> dict:
             settings=run_dir / "settings.json",
             agents=agents_path,
         )
-        if request.isolation == "host"
-        else []
-    )
+    else:
+        argv = docker.build_argv(
+            prompt,
+            worktree=worktree_path,
+            run_dir=run_dir,
+            pstack_root=pstack.root if pstack else None,
+            run_id=run_id,
+            model=request.model,
+            max_turns=request.max_turns,
+            allowed_tools=PROFILES[request.profile],
+            subagent_model=subagent_model,
+            write_files=False,
+        )
     return {
         "run_id": run_id,
         "repo": str(repo),
@@ -137,7 +153,7 @@ def plan(request: RunRequest) -> dict:
         "use_pstack": use_pstack,
         "isolation": request.isolation,
         "owned_paths": list(request.owned_paths),
-        "browser_spec": str(request.browser_spec) if request.browser_spec else None,
+        "browser_spec": str(browser_spec_path) if browser_spec_path else None,
         "model": request.model or "inherit-parent",
     }
 
@@ -165,6 +181,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     run_dir.mkdir(parents=True, exist_ok=True)
     worktree_path = Path(planned["worktree"])
 
+    use_pstack = bool(planned["use_pstack"])
     manifest: dict = {
         "run_id": run_id,
         "task": request.task,
@@ -178,10 +195,10 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "model": planned["model"],
         "profile": request.profile,
         "strategy": request.strategy,
-        "use_pstack": _use_pstack(request),
+        "use_pstack": use_pstack,
         "isolation": request.isolation,
         "checks": [check.as_dict() for check in request.checks],
-        "browser_spec": str(request.browser_spec) if request.browser_spec else None,
+        "browser_spec": planned["browser_spec"],
         "browser_start": request.browser_start,
         "browser_url": request.browser_url,
         "errors": [],
@@ -210,7 +227,6 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     manifest["status"] = "running"
     _update_manifest(run_dir, manifest)
 
-    use_pstack = _use_pstack(request)
     pstack = claude.find_pstack() if use_pstack else None
     if use_pstack and pstack is None:
         manifest["status"] = "config_error"
@@ -306,44 +322,46 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     if claude_run is not None and claude_run.result is not None:
         report.write_json(run_dir / "agent.result.json", claude_run.result)
 
-    check_results = (
-        docker.run_checks(request.checks, worktree.path)
-        if request.isolation == "docker"
-        else checks_mod.run_checks(request.checks, str(worktree.path))
-    )
-    for check_result in check_results:
-        report.write_json(
-            run_dir / f"check-{check_result.name.replace('/', '_')}.json",
-            check_result.as_dict(),
-        )
-
+    check_results: list[checks_mod.CheckResult] = []
     browser_result: dict | None = None
-    if request.browser_spec:
-        try:
-            source = json.loads(Path(request.browser_spec).read_text())
-            browser_result = browser_mod.run(
-                source,
-                cwd=worktree.path,
-                artifact_dir=run_dir / "browser",
-                start_command=request.browser_start,
-                url=request.browser_url,
-                timeout=180,
+    if claude_run is not None:
+        check_results = (
+            docker.run_checks(request.checks, worktree.path)
+            if request.isolation == "docker"
+            else checks_mod.run_checks(request.checks, str(worktree.path))
+        )
+        for check_result in check_results:
+            report.write_json(
+                run_dir / f"check-{check_result.name.replace('/', '_')}.json",
+                check_result.as_dict(),
             )
-        except Exception as exc:  # noqa: BLE001 - recorded as failed evidence
-            browser_result = {
-                "ok": False,
-                "failure": str(exc),
-                "steps": [],
-                "screenshots": [],
-                "console_errors": [],
-                "page_errors": [],
-            }
-        report.write_json(run_dir / "browser" / "result.json", browser_result)
 
-    diffstat = worktrees.diff_stat(worktree.path, request.base)
-    (run_dir / "changes.diff").write_text(worktrees.diff(worktree.path, request.base))
+        if planned["browser_spec"]:
+            try:
+                source = json.loads(Path(planned["browser_spec"]).read_text())
+                browser_result = browser_mod.run(
+                    source,
+                    cwd=worktree.path,
+                    artifact_dir=run_dir / "browser",
+                    start_command=request.browser_start,
+                    url=request.browser_url,
+                    timeout=180,
+                )
+            except Exception as exc:  # noqa: BLE001 - recorded as failed evidence
+                browser_result = {
+                    "ok": False,
+                    "failure": str(exc),
+                    "steps": [],
+                    "screenshots": [],
+                    "console_errors": [],
+                    "page_errors": [],
+                }
+            report.write_json(run_dir / "browser" / "result.json", browser_result)
+
+    diffstat = worktrees.diff_stat(worktree.path, base_head)
+    (run_dir / "changes.diff").write_text(worktrees.diff(worktree.path, base_head))
     final_head = worktrees.head(worktree.path)
-    changed = worktrees.changed_paths(worktree.path, request.base)
+    changed = worktrees.changed_paths(worktree.path, base_head)
     violations = worktrees.ownership_violations(changed, request.owned_paths)
     if violations:
         manifest["errors"].append(
@@ -393,6 +411,8 @@ def execute(request: RunRequest) -> tuple[int, dict]:
     ]
     if (run_dir / "agents.json").exists():
         artifacts.append(str(run_dir / "agents.json"))
+    if (run_dir / "settings.json").exists():
+        artifacts.append(str(run_dir / "settings.json"))
     if (run_dir / "docker" / "settings.json").exists():
         artifacts.append(str(run_dir / "docker" / "settings.json"))
     if (run_dir / "browser" / "result.json").exists():
@@ -416,7 +436,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "model": planned["model"],
         "profile": request.profile,
         "strategy": request.strategy,
-        "use_pstack": _use_pstack(request),
+        "use_pstack": use_pstack,
         "isolation": request.isolation,
         "docker_image": docker.IMAGE if request.isolation == "docker" else None,
         "check_environment": "docker" if request.isolation == "docker" else "host",
@@ -425,7 +445,7 @@ def execute(request: RunRequest) -> tuple[int, dict]:
         "ownership_violations": violations,
         "checks": [result.as_dict() for result in check_results],
         "browser": browser_result,
-        "browser_spec": str(request.browser_spec) if request.browser_spec else None,
+        "browser_spec": planned["browser_spec"],
         "agent": agent_info,
         "diffstat": diffstat,
         "artifacts": artifacts,
@@ -516,12 +536,36 @@ def reverify(
             for item in manifest.get("checks", [])
         ]
 
-    results = checks_mod.run_checks(selected, str(worktree))
+    results = (
+        docker.run_checks(selected, worktree)
+        if manifest.get("isolation") == "docker"
+        else checks_mod.run_checks(selected, str(worktree))
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    browser_result: dict | None = None
+    browser_spec = manifest.get("browser_spec")
+    if browser_spec and not override_checks:
+        try:
+            source = json.loads(Path(browser_spec).read_text())
+            browser_result = browser_mod.run(
+                source,
+                cwd=worktree,
+                artifact_dir=run_dir / f"reverify-browser-{stamp}",
+                start_command=manifest.get("browser_start"),
+                url=manifest.get("browser_url"),
+                timeout=180,
+            )
+        except Exception as exc:  # noqa: BLE001
+            browser_result = {"ok": False, "failure": str(exc)}
+
+    checks_ok = all(item.passed for item in results)
+    browser_ok = browser_result is None or bool(browser_result.get("ok"))
+    has_evidence = bool(results) or browser_result is not None
     entry = {
         "verified_at": report.now(),
-        "passed": bool(results) and all(item.passed for item in results),
+        "passed": has_evidence and checks_ok and browser_ok,
         "checks": [item.as_dict() for item in results],
+        "browser": browser_result,
     }
     report.write_json(run_dir / f"reverify-{stamp}.json", entry)
 

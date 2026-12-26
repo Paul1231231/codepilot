@@ -75,3 +75,26 @@ def test_browser_run_starts_app_clicks_and_screenshots(tmp_path):
     assert (artifacts / "final.png").exists()
     assert (artifacts / "browser.json").exists()
     assert (artifacts / "server.log").exists()
+
+
+def test_start_server_early_exit_and_invalid_timeout(tmp_path):
+    try:
+        browser.start_server("true", cwd=tmp_path, url="http://127.0.0.1:1/", ready_timeout=0)
+    except ValueError as exc:
+        assert "positive" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+    try:
+        browser.start_server(
+            "echo boom && exit 3",
+            cwd=tmp_path,
+            url="http://127.0.0.1:1/",
+            ready_timeout=5,
+            log_path=tmp_path / "srv.log",
+        )
+    except browser.ServerError as exc:
+        assert "exited 3" in str(exc)
+        assert "boom" in str(exc)
+    else:
+        raise AssertionError("expected ServerError")

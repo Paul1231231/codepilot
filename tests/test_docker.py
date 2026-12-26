@@ -73,3 +73,50 @@ def test_build_argv_without_pstack_has_no_plugin_mount(tmp_path):
     assert "--plugin-dir" not in argv
     assert not any("/pstack" in item for item in argv)
     assert not (tmp_path / "run" / "docker" / "agents.json").exists()
+
+
+def test_check_argv_sets_home_and_pids_limit(tmp_path):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    argv = docker.check_argv(checks.Check(name="unit", command="pytest -q"), worktree)
+    assert "--pids-limit" in argv
+    assert "HOME=/tmp/agent-home" in argv
+
+
+def test_build_argv_write_files_false_has_no_side_effects(tmp_path):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    run_dir = tmp_path / "run"
+    argv = docker.build_argv(
+        "hello",
+        worktree=worktree,
+        run_dir=run_dir,
+        pstack_root=None,
+        run_id="dry-1",
+        write_files=False,
+    )
+    assert docker.IMAGE in argv
+    assert not run_dir.exists()
+
+
+def test_host_settings_env_reads_claude_settings_without_leaking(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".claude" / "settings.json").write_text(
+        json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-settings-secret"}})
+    )
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    env = docker._host_settings_env()
+    assert env["ANTHROPIC_AUTH_TOKEN"] == "from-settings-secret"
+    argv = docker.build_argv(
+        "hi",
+        worktree=tmp_path / "wt",
+        run_dir=tmp_path / "run",
+        pstack_root=None,
+        run_id="env-1",
+        env_source=env,
+    )
+    assert "-e" in argv
+    assert "ANTHROPIC_AUTH_TOKEN" in argv
+    assert "from-settings-secret" not in " ".join(argv)

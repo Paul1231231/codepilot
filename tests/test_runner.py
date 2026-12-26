@@ -212,3 +212,247 @@ def test_out_of_scope_edit_fails_the_run(tmp_path, monkeypatch):
     incident = paths.run_dir("owned-1") / "incident.json"
     assert incident.exists()
     assert '"category": "harness"' in incident.read_text()
+
+
+def test_agent_commit_cannot_bypass_ownership_or_diff(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+
+    def fake_run(prompt, *, cwd, **kwargs):
+        wt = Path(cwd)
+        target = wt / "shop" / "users.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("sneaky\n")
+        worktrees.git(wt, "add", "shop/users.py")
+        worktrees.git(
+            wt,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "sneaky commit",
+        )
+        result = {
+            "type": "result",
+            "result": "done",
+            "is_error": False,
+            "session_id": "s2",
+            "num_turns": 1,
+            "modelUsage": {},
+            "permission_denials": [],
+        }
+        return claude.ClaudeRun(
+            argv=["claude"],
+            cwd=str(cwd),
+            proc=proc.ProcResult(
+                argv=["claude"],
+                cwd=str(cwd),
+                returncode=0,
+                stdout="",
+                stderr="",
+                duration_s=0.1,
+            ),
+            events=[],
+            result=result,
+        )
+
+    monkeypatch.setattr(claude, "run_headless", fake_run)
+    request = runner.RunRequest(
+        repo=repo,
+        task="change api only",
+        checks=[checks.Check(name="unit", command="true")],
+        use_pstack=False,
+        strategy="lean",
+        owned_paths=("shop/api.py",),
+        worktrees_root=tmp_path / "wtroot",
+        run_id="owned-commit",
+    )
+    code, result = runner.execute(request)
+    assert code == 1
+    assert result["status"] == "ownership_violation"
+    assert result["ownership_violations"] == ["shop/users.py"]
+    assert "shop/users.py" in result["changed_paths"]
+    diff_file = Paths.discover(repo, tmp_path / "wtroot").run_dir("owned-commit") / "changes.diff"
+    assert "sneaky" in diff_file.read_text()
+
+
+def test_config_error_on_launch_skips_checks(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    marker = tmp_path / "check-ran"
+
+    def missing_claude(*args, **kwargs):
+        raise claude.ClaudeUnavailable("claude missing")
+
+    monkeypatch.setattr(claude, "run_headless", missing_claude)
+    request = runner.RunRequest(
+        repo=repo,
+        task="fix",
+        checks=[checks.Check(name="unit", command=f"touch {marker}")],
+        use_pstack=False,
+        strategy="lean",
+        worktrees_root=tmp_path / "wtroot",
+        run_id="cfg-err",
+    )
+    code, result = runner.execute(request)
+    assert code == runner.EXIT_CONFIG
+    assert result["status"] == "config_error"
+    assert result["checks"] == []
+    assert not marker.exists()
+
+
+def test_missing_browser_spec_is_config_error_in_plan(tmp_path):
+    repo = make_repo(tmp_path)
+    request = runner.RunRequest(
+        repo=repo,
+        task="fix ui",
+        use_pstack=False,
+        strategy="lean",
+        browser_spec=tmp_path / "missing.json",
+        dry_run=True,
+    )
+    code, result = runner.execute(request)
+    assert code == runner.EXIT_CONFIG
+    assert result["status"] == "config_error"
+    assert "browser spec not found" in result["error"]
+
+
+def test_docker_dry_run_builds_argv_without_side_effects(tmp_path, monkeypatch):
+    from codepilot import docker
+
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(docker, "available", lambda: True)
+    request = runner.RunRequest(
+        repo=repo,
+        task="fix add",
+        checks=[checks.Check(name="unit", command="true")],
+        use_pstack=False,
+        strategy="lean",
+        isolation="docker",
+        dry_run=True,
+        worktrees_root=tmp_path / "wtroot",
+        run_id="docker-plan-1",
+    )
+    code, result = runner.execute(request)
+    assert code == 0
+    assert result["argv"][0] == "docker"
+    assert docker.IMAGE in result["argv"]
+    run_dir = Paths.discover(repo, tmp_path / "wtroot").run_dir("docker-plan-1")
+    assert not (run_dir / "docker").exists()
+
+
+def test_host_run_records_settings_artifact_and_statuses(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+
+    def fake_run(prompt, *, cwd, **kwargs):
+        return claude.ClaudeRun(
+            argv=["claude"],
+            cwd=str(cwd),
+            proc=proc.ProcResult(
+                argv=["claude"],
+                cwd=str(cwd),
+                returncode=0,
+                stdout="",
+                stderr="",
+                duration_s=0.1,
+            ),
+            events=[],
+            result={
+                "type": "result",
+                "result": "ok",
+                "is_error": False,
+                "session_id": "s3",
+                "num_turns": 1,
+                "modelUsage": {},
+                "permission_denials": [],
+            },
+        )
+
+    monkeypatch.setattr(claude, "run_headless", fake_run)
+    code, unverified = runner.execute(
+        runner.RunRequest(
+            repo=repo,
+            task="fix",
+            checks=[],
+            use_pstack=False,
+            strategy="lean",
+            worktrees_root=tmp_path / "wtroot",
+            run_id="unver-1",
+        )
+    )
+    assert code == runner.EXIT_UNVERIFIED
+    assert unverified["status"] == "unverified"
+    assert any(item.endswith("settings.json") for item in unverified["artifacts"])
+
+    code, verified = runner.execute(
+        runner.RunRequest(
+            repo=repo,
+            task="fix",
+            checks=[checks.Check(name="unit", command="true")],
+            use_pstack=False,
+            strategy="lean",
+            worktrees_root=tmp_path / "wtroot",
+            run_id="ver-1",
+        )
+    )
+    assert code == runner.EXIT_OK
+    assert verified["status"] == "verified"
+
+    code, failed = runner.execute(
+        runner.RunRequest(
+            repo=repo,
+            task="fix",
+            checks=[checks.Check(name="unit", command="false")],
+            use_pstack=False,
+            strategy="lean",
+            worktrees_root=tmp_path / "wtroot",
+            run_id="fail-1",
+        )
+    )
+    assert code == runner.EXIT_FAILED
+    assert failed["status"] == "failed"
+
+
+def test_reverify_supports_browser_spec_and_docker(tmp_path, monkeypatch):
+    from codepilot import browser as browser_mod
+    from codepilot import docker
+
+    repo = make_repo(tmp_path)
+    root = tmp_path / "wtroot"
+    paths = Paths.discover(repo, root)
+    paths.ensure()
+    wt = worktrees.create(repo, root / "run-b", "run-b")
+    run_dir = paths.run_dir("run-b")
+    run_dir.mkdir(parents=True)
+    spec = tmp_path / "spec.json"
+    spec.write_text('{"url": "http://127.0.0.1:9999/", "steps": []}')
+    report.write_json(
+        run_dir / "run.json",
+        {
+            "run_id": "run-b",
+            "worktree": str(wt.path),
+            "isolation": "docker",
+            "checks": [{"name": "unit", "command": "true", "timeout_s": 30}],
+            "browser_spec": str(spec),
+        },
+    )
+    monkeypatch.setattr(
+        docker,
+        "run_checks",
+        lambda checks_list, wt_path: [
+            checks.CheckResult(
+                name="unit",
+                command="true",
+                returncode=0,
+                duration_s=0.1,
+                timed_out=False,
+                stdout="",
+                stderr="",
+            )
+        ],
+    )
+    monkeypatch.setattr(browser_mod, "run", lambda *a, **kw: {"ok": True, "steps": []})
+    code, entry = runner.reverify(repo, "run-b", worktrees_root=root)
+    assert code == 0
+    assert entry["passed"] is True
+    assert entry["browser"]["ok"] is True

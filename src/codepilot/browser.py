@@ -62,22 +62,25 @@ class Server:
     process: subprocess.Popen
     url: str
     log_path: Path
+    _log_handle: object | None = None
 
     def stop(self) -> None:
-        if self.process.poll() is not None:
-            return
         try:
-            os.killpg(self.process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.process.wait(timeout=5)
+            if self.process.poll() is None:
+                try:
+                    os.killpg(self.process.pid, signal.SIGTERM)
+                    self.process.wait(timeout=10)
+                except ProcessLookupError:
+                    pass
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.process.wait(timeout=5)
+        finally:
+            if self._log_handle is not None and not getattr(self._log_handle, "closed", True):
+                self._log_handle.close()
 
 
 def start_server(
@@ -88,6 +91,8 @@ def start_server(
     ready_timeout: float = 30,
     log_path: str | Path | None = None,
 ) -> Server:
+    if ready_timeout <= 0:
+        raise ValueError("ready_timeout must be positive")
     target = Path(log_path) if log_path else Path(cwd) / ".codepilot-server.log"
     target.parent.mkdir(parents=True, exist_ok=True)
     log = target.open("w")
@@ -106,10 +111,9 @@ def start_server(
             tail = target.read_text(errors="replace")[-2000:]
             raise ServerError(f"server exited {process.returncode} before becoming ready:\n{tail}")
         if _probe(url):
-            return Server(process=process, url=url, log_path=target)
+            return Server(process=process, url=url, log_path=target, _log_handle=log)
         time.sleep(0.25)
-    process.terminate()
-    log.close()
+    Server(process=process, url=url, log_path=target, _log_handle=log).stop()
     tail = target.read_text(errors="replace")[-2000:]
     raise ServerError(f"server did not become ready at {url} within {ready_timeout}s:\n{tail}")
 

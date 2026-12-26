@@ -143,6 +143,11 @@ def _parser() -> argparse.ArgumentParser:
     p_par.add_argument("--docker", action="store_true")
     p_par.add_argument("--max-turns", type=int, default=20)
     p_par.add_argument("--timeout", type=float, default=300)
+    p_par.add_argument(
+        "--integrate",
+        action="store_true",
+        help="merge verified slice branches into an integration worktree and re-run all checks",
+    )
     p_par.add_argument("--json", action="store_true")
 
     p_imp = sub.add_parser("improve", help="incident ledger and regression verification")
@@ -163,6 +168,10 @@ def _parser() -> argparse.ArgumentParser:
     p_iv.add_argument("incident_id", nargs="?")
     p_iv.add_argument("--all", action="store_true")
     p_iv.add_argument("--ledger", default="evals/incidents")
+    p_iv.add_argument(
+        "--repo",
+        help="working directory for regression commands (default: repo root)",
+    )
     p_iv.add_argument("--timeout", type=float, default=900)
 
     p_pr = sub.add_parser("pr", help="prepare, push, or open a verified draft PR")
@@ -210,6 +219,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    if args.no_pstack and args.strategy == "pstack":
+        print("cannot combine --no-pstack with --strategy pstack", file=sys.stderr)
+        return runner.EXIT_CONFIG
     request = runner.RunRequest(
         repo=Path(args.repo),
         task=_read_task(args),
@@ -387,6 +399,8 @@ def _cmd_browser(args: argparse.Namespace) -> int:
             print(f"  console errors: {len(result['console_errors'])}")
         if result.get("page_errors"):
             print(f"  page errors: {len(result['page_errors'])}")
+        if result.get("request_failures"):
+            print(f"  request failures: {len(result['request_failures'])}")
         for shot in result.get("screenshots", []):
             print(f"  screenshot: {shot}")
         print(f"  artifacts: {artifacts}")
@@ -453,6 +467,7 @@ def _cmd_parallel(args: argparse.Namespace) -> int:
             isolation="docker" if args.docker else "host",
             max_turns=args.max_turns,
             timeout_s=args.timeout,
+            integrate=args.integrate,
             progress=progress,
         )
     except (OSError, ValueError, RuntimeError) as exc:
@@ -519,8 +534,14 @@ def _cmd_improve(args: argparse.Namespace) -> int:
             print("verify needs an incident id or --all", file=sys.stderr)
             return 3
         failed = 0
+        if args.repo:
+            verify_cwd = Path(args.repo).expanduser().resolve()
+        else:
+            resolved_ledger = ledger.expanduser().resolve()
+            candidate = resolved_ledger.parent.parent
+            verify_cwd = candidate if (candidate / "pyproject.toml").exists() else Path.cwd()
         for item in items:
-            incidents.verify(item, cwd=Path.cwd(), timeout=args.timeout)
+            incidents.verify(item, cwd=verify_cwd, timeout=args.timeout)
             incidents.save(item, ledger)
             print(f"{item.id}  {item.status:<9} {item.title[:70]}")
             if item.status != "verified":

@@ -16,19 +16,32 @@ from pathlib import Path
 HOME = Path.home().resolve()
 
 SHELL_DENY = [
-    (r"(^|[;&|]\s*)sudo\b", "sudo is not allowed"),
-    (r"\brm\s+(-[^\s]*[rf][^\s]*\s+)+(/|~|\$HOME)(\s|$)", "refusing to remove a root/home path"),
-    (r"\bgit\s+push\b", "git push is not allowed inside an agent run"),
-    (r"\bgit\s+reset\s+--hard\b", "git reset --hard is not allowed; use targeted restores"),
-    (r"\bgit\s+clean\s+-[^\s]*[fd]", "git clean is not allowed"),
+    (r"(^|[;&|(]\s*)sudo\b", "sudo is not allowed"),
+    (
+        r"\brm\s+(-[^\s]*[rf][^\s]*\s+)+(/(\s|$)|~(/|\s|$)|(\$HOME|\$\{HOME\})(/|\s|$))",
+        "refusing to remove a root/home path",
+    ),
+    (r"\bgit\b(?:\s+-\S+(?:\s+\S+)?)*\s+push\b", "git push is not allowed inside an agent run"),
+    (
+        r"\bgit\b(?:\s+-\S+(?:\s+\S+)?)*\s+reset\s+--hard\b",
+        "git reset --hard is not allowed; use targeted restores",
+    ),
+    (
+        r"\bgit\b(?:\s+-\S+(?:\s+\S+)?)*\s+clean\s+-[^\s]*[fd]",
+        "git clean is not allowed",
+    ),
     (r"\b(curl|wget)\b[^|]*\|\s*(ba)?sh\b", "piping downloads into a shell is not allowed"),
     (r"\b(mkfs|diskutil|fdisk)\b", "disk operations are not allowed"),
     (r"\bdd\s+[^|]*\bof=/dev/", "raw device writes are not allowed"),
-    (r"(^|\s)(~|\$HOME)/\.ssh\b", "ssh credentials are out of scope"),
-    (r"(^|\s)(~|\$HOME)/\.aws\b", "cloud credentials are out of scope"),
-    (r"(^|\s)(~|\$HOME)/\.config/gh\b", "gh credentials are out of scope"),
+    (r"(^|\s)(~|\$HOME|\$\{HOME\})/\.ssh\b", "ssh credentials are out of scope"),
+    (r"(^|\s)(~|\$HOME|\$\{HOME\})/\.aws\b", "cloud credentials are out of scope"),
+    (r"(^|\s)(~|\$HOME|\$\{HOME\})/\.config/gh\b", "gh credentials are out of scope"),
     (r"\bsecurity\s+(find|dump|export)-", "keychain access is out of scope"),
-    (r"(^|[;&|]\s*)cd\s+\.\.(/|\s|$)", "leaving the worktree is not allowed"),
+    (r"(^|[;&|(]\s*)(cd|pushd)\s+\.\.(/|\s|$)", "leaving the worktree is not allowed"),
+    (
+        r"(^|[;&|(]\s*)(cd|pushd)\s+(~|\$HOME|\$\{HOME\})(/|\s|$)",
+        "leaving the worktree is not allowed",
+    ),
 ]
 
 PROTECTED_PATHS = [
@@ -60,17 +73,32 @@ def _allowed_dirs() -> tuple[Path, ...]:
     return tuple(Path(item) for item in raw.split(os.pathsep) if item)
 
 
+def _expand_home_token(token: str) -> Path:
+    if token == "$HOME" or token == "${HOME}":
+        return HOME
+    if token.startswith("$HOME/"):
+        return HOME / token[len("$HOME/") :]
+    if token.startswith("${HOME}/"):
+        return HOME / token[len("${HOME}/") :]
+    return Path(token).expanduser()
+
+
 def check_bash(command: str, worktree: Path, allowed_dirs: tuple[Path, ...] | None = None) -> int:
     if allowed_dirs is None:
         allowed_dirs = _allowed_dirs()
     for pattern, reason in SHELL_DENY:
         if re.search(pattern, command, flags=re.IGNORECASE):
             return _deny(reason)
-    # Absolute paths outside the worktree are allowed only for read-only system
+    # Paths outside the worktree are allowed only for read-only system
     # locations; the guard cannot tell read from write in a shell string, so it
     # only blocks the clearly credential-bearing trees.
-    for token in re.findall(r"(?:^|[\s'\"=])(/[^\s'\";|&]+)", command):
-        candidate = Path(token)
+    path_pattern = (
+        r"(?:^|[\s'\"=(])"
+        r"((?:/|~/|\$HOME/|\$\{HOME\}/)[^\s'\";|&)]+|~|\$HOME|\$\{HOME\})"
+        r"(?=$|[\s'\";|&)])"
+    )
+    for token in re.findall(path_pattern, command):
+        candidate = _expand_home_token(token)
         if not candidate.is_absolute():
             continue
         if _within(candidate, worktree):
@@ -106,7 +134,7 @@ def check_path(
         target = worktree / target
     if _within(target, worktree):
         return 0
-    if state_dir and _within(target, state_dir):
+    if not write and state_dir and _within(target, state_dir):
         return 0
     if not write and any(_within(target, allowed) for allowed in _allowed_dirs()):
         return 0
@@ -133,6 +161,10 @@ def main() -> int:
     if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
         return check_write(tool_input, worktree, state_dir)
     if tool in {"Read", "Glob", "Grep"}:
+        if tool == "Glob" and not (tool_input.get("path") or tool_input.get("file_path")):
+            pattern = str(tool_input.get("pattern") or "")
+            if pattern.startswith(("/", "~", "../")) or "/../" in pattern:
+                return _deny(f"glob pattern escapes worktree: {pattern}")
         return check_path(tool_input, worktree, state_dir)
     return 0
 

@@ -50,9 +50,9 @@ uv run codepilot run --repo app --task "change the counter" \
 uv run codepilot run --repo app --task "fix add" --check "unit=pytest -q" \
   --strategy auto
 uv run codepilot eval run --suite evals/suites/core.json --arms A,A2,B,C,AUTO
-uv run codepilot parallel --suite evals/suites/harder.json --workers 4
+uv run codepilot parallel --suite evals/suites/harder.json --workers 4 --integrate
 uv run codepilot improve list
-uv run codepilot improve verify --all
+uv run codepilot improve verify --all --repo .
 uv run codepilot pr prepare <run-id> --repo <target>
 uv run codepilot pr push <run-id> --repo <target> --remote origin
 uv run codepilot pr open <run-id> --repo <target> --base main

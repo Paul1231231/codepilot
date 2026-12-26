@@ -21,6 +21,15 @@ const requestFailures = [];
 const screenshots = [];
 const steps = [];
 
+function resolveArtifactPath(relativePath) {
+  const target = path.resolve(artifactDir, relativePath);
+  const rel = path.relative(artifactDir, target);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`screenshot path escapes artifact_dir: ${relativePath}`);
+  }
+  return target;
+}
+
 function resolveUrl(value) {
   return new URL(value, spec.url).toString();
 }
@@ -94,7 +103,8 @@ async function runStep(page, step) {
       await page.waitForTimeout(Number(step.ms || 100));
       return `waited ${step.ms}ms`;
     case "screenshot": {
-      const target = path.resolve(artifactDir, step.path || `shot-${screenshots.length + 1}.png`);
+      const target = resolveArtifactPath(step.path || `shot-${screenshots.length + 1}.png`);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
       await page.screenshot({ path: target, fullPage: step.full_page !== false });
       screenshots.push(target);
       return `screenshot ${target}`;
@@ -153,8 +163,16 @@ try {
   await browser.close();
 }
 
+const failOnConsoleError = Boolean(spec.fail_on_console_error);
+const failOnRequestFailure = Boolean(spec.fail_on_request_failure);
+const ok =
+  failure === null &&
+  pageErrors.length === 0 &&
+  (!failOnConsoleError || consoleErrors.length === 0) &&
+  (!failOnRequestFailure || requestFailures.length === 0);
+
 const result = {
-  ok: failure === null && pageErrors.length === 0,
+  ok,
   url: spec.url,
   failure,
   steps,

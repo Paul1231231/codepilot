@@ -37,9 +37,24 @@ def build_image(*, force: bool = False, timeout: float = 1800) -> proc.ProcResul
     )
 
 
-def _pass_env(name: str) -> list[str]:
+def _pass_env(name: str, env_source: dict[str, str] | None = None) -> list[str]:
     """Pass an env var through by name so secrets never appear in argv or reports."""
-    return ["-e", name] if os.environ.get(name) else []
+    source = env_source if env_source is not None else os.environ
+    return ["-e", name] if source.get(name) else []
+
+
+def _host_settings_env() -> dict[str, str]:
+    """Read env vars from ~/.claude/settings.json as fallback below process env."""
+    merged = dict(os.environ)
+    settings_path = Path.home() / ".claude" / "settings.json"
+    if settings_path.exists():
+        try:
+            data = json.loads(settings_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        for key, value in (data.get("env") or {}).items():
+            merged.setdefault(key, str(value))
+    return merged
 
 
 def _container_settings(
@@ -98,18 +113,23 @@ def build_argv(
     ),
     subagent_model: str | None = None,
     name: str | None = None,
+    write_files: bool = True,
+    env_source: dict[str, str] | None = None,
 ) -> list[str]:
     docker_dir = run_dir / "docker"
-    docker_dir.mkdir(parents=True, exist_ok=True)
-    home = docker_dir / "home"
-    home.mkdir(exist_ok=True)
-    _container_settings(
-        docker_dir / "settings.json",
-        subagent_model=subagent_model,
-        allowed_dirs=("/pstack",) if pstack_root else (),
-    )
-    if pstack_root:
-        worker.write_agents_file(docker_dir / "agents.json", Path("/pstack"))
+    if write_files:
+        docker_dir.mkdir(parents=True, exist_ok=True)
+        home = docker_dir / "home"
+        home.mkdir(exist_ok=True)
+        _container_settings(
+            docker_dir / "settings.json",
+            subagent_model=subagent_model,
+            allowed_dirs=("/pstack",) if pstack_root else (),
+        )
+        if pstack_root:
+            worker.write_agents_file(docker_dir / "agents.json", Path("/pstack"))
+    else:
+        home = docker_dir / "home"
 
     container_name = name or f"codepilot-{run_id}"
     argv = [
@@ -158,7 +178,7 @@ def build_argv(
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
     ):
-        argv.extend(_pass_env(name_to_pass))
+        argv.extend(_pass_env(name_to_pass, env_source))
 
     argv.append(IMAGE)
     argv.extend(
@@ -225,6 +245,7 @@ def run_claude(
         if not build.ok:
             raise RuntimeError(f"docker image build failed: {build.stderr[-1000:]}")
     name = f"codepilot-{run_id}"
+    host_env = _host_settings_env()
     argv = build_argv(
         prompt,
         worktree=worktree,
@@ -236,8 +257,9 @@ def run_claude(
         allowed_tools=allowed_tools,
         subagent_model=subagent_model,
         name=name,
+        env_source=host_env,
     )
-    result = proc.run(argv, cwd=worktree, timeout=timeout)
+    result = proc.run(argv, cwd=worktree, env=host_env, timeout=timeout)
     if result.timed_out:
         proc.run(["docker", "rm", "-f", name], timeout=30)
     if raw_stdout:
@@ -285,6 +307,10 @@ def check_argv(check: checks.Check, worktree: Path, *, name: str | None = None) 
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            "--pids-limit",
+            "512",
+            "-e",
+            "HOME=/tmp/agent-home",
             "-v",
             f"{worktree.resolve()}:/workspace",
             "-w",

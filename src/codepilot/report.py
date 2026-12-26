@@ -79,6 +79,8 @@ def render_markdown(report: dict) -> str:
             lines.append(f"- page errors: {browser['page_errors']}")
         if browser.get("console_errors"):
             lines.append(f"- console errors: {browser['console_errors']}")
+        if browser.get("request_failures"):
+            lines.append(f"- request failures: {browser['request_failures']}")
         if browser.get("screenshots"):
             lines.extend(f"- screenshot: `{item}`" for item in browser["screenshots"])
 
